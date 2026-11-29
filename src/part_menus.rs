@@ -51,10 +51,6 @@ mod addresses {
 
     /// `EditorLibraryHull`; the palette global used for the rename trick.
     pub const HULL_SLOT: usize = 0x1403bd400;
-    pub const ARMOR_SLOT: usize = 0x1403bd418;
-    pub const FUEL_SLOT: usize = 0x1403bd430;
-    pub const AMMO_SLOT: usize = 0x1403bd448;
-    pub const LEG_SLOT: usize = 0x1403bd460;
 
     /// `PARTS_CONSTRUCTOR_SERIA` (the constructor row's library).
     pub const CONSTRUCTOR_LIBRARY: usize = 0x1403ef4f8;
@@ -82,8 +78,6 @@ use addresses::*;
 
 /// `CURRENT_LOCATION + shop node` (the city object is not modeled in `highfleet-rs`).
 const SHOP_NODE_OFFSET: usize = 0x348;
-/// `CURRENT_LOCATION + city type`.
-const CITY_TYPE_OFFSET: usize = 0x25c;
 /// `PLAYER_ESCADRA + part inventory node`.
 const PLAYER_INVENTORY_OFFSET: usize = 0x520;
 
@@ -169,8 +163,7 @@ enum Resource {
 struct RuntimePart {
     oid: String,
     cstr: CString,
-    /// `None` means "use the part's native resource count" for a vanilla bar,
-    /// or 1 for a custom resource.
+    /// `None` means the part costs one resource unit.
     cost: Option<NonZeroU32>,
 }
 
@@ -187,12 +180,22 @@ struct RuntimeMenu {
     parts: Vec<RuntimePart>,
     resource: Resource,
     rules: Vec<RuntimeRule>,
-    /// `Some(palette global)` for a menu that adds parts to a vanilla bar.
-    vanilla_slot: Option<usize>,
     /// The private library node, built on first use.
-    node: usize,
-    /// Part clones inside `node`.
+    node: MenuNode,
+    /// Part clones inside the node.
     clones: Vec<usize>,
+}
+
+/// State of a menu's private library node.
+enum MenuNode {
+    /// Not built yet.
+    Pending,
+    /// Built node address.
+    Built(usize),
+    /// The menu cannot be offered (a bad resource id or no usable part).
+    ///
+    /// Cached so a broken menu is not retried on every shop.
+    Unusable,
 }
 
 #[derive(Clone, Copy)]
@@ -203,7 +206,6 @@ struct CloneStats {
 
 static mut MENUS: Vec<RuntimeMenu> = Vec::new();
 static mut CLONE_STATS: Option<HashMap<usize, CloneStats>> = None;
-static mut CITY_MENUS: Option<HashMap<usize, Vec<bool>>> = None;
 
 fn menus() -> &'static mut Vec<RuntimeMenu> {
     // SAFETY: every access happens on the game's main thread, from the same hooks that own the state.
@@ -214,11 +216,6 @@ fn menus() -> &'static mut Vec<RuntimeMenu> {
 fn clone_stats() -> &'static mut HashMap<usize, CloneStats> {
     // SAFETY: see `menus`.
     unsafe { (*std::ptr::addr_of_mut!(CLONE_STATS)).get_or_insert_with(HashMap::new) }
-}
-
-fn city_map() -> &'static mut HashMap<usize, Vec<bool>> {
-    // SAFETY: see `menus`.
-    unsafe { (*std::ptr::addr_of_mut!(CITY_MENUS)).get_or_insert_with(HashMap::new) }
 }
 
 /// Prepares the hooks for the configured part menus.
@@ -234,16 +231,7 @@ pub(crate) unsafe fn prepare(session: &mut PatchSession, configs: &[PartMenuConf
         return Ok(());
     }
 
-    let custom_bars = runtime
-        .iter()
-        .filter(|menu| menu.vanilla_slot.is_none())
-        .count();
-    log::info!(
-        "Part menus: {} menu(s) configured ({} new bar(s), {} added to vanilla bars)",
-        runtime.len(),
-        custom_bars,
-        runtime.len() - custom_bars
-    );
+    log::info!("Part menus: {} menu(s) configured", runtime.len());
     for menu in &runtime {
         log::info!(
             "Part menus: \"{}\": {} part(s), resource {}, {} rule(s)",
@@ -258,23 +246,26 @@ pub(crate) unsafe fn prepare(session: &mut PatchSession, configs: &[PartMenuConf
         );
     }
 
-    *menus() = runtime;
     rng::seed();
 
+    // The hooks must exist before a menu can spawn a bar: a bar without its hover hook has no flyout.
+    // A failed hook therefore fails the whole patch instead of leaving half-broken shop entries.
     install(
         session,
         HOVER_CALL_SITE,
         hover as *const (),
         KeepReturn::Rax,
         "part menu hover",
-    );
+    )?;
     install(
         session,
         CLICK_CALL_SITE,
         click as *const (),
         KeepReturn::Neither,
         "part menu click guard",
-    );
+    )?;
+
+    *menus() = runtime;
 
     Ok(())
 }
@@ -285,7 +276,7 @@ unsafe fn install(
     callback: *const (),
     keep_return: KeepReturn,
     name: &str,
-) {
+) -> Result {
     let bridge = CallBridge {
         callback,
         incoming_stack: StackAlignment::Aligned16,
@@ -294,12 +285,10 @@ unsafe fn install(
         before_call: &[],
         after_call: &[],
     };
-    match session.patch_call(address, 5, bridge) {
-        Ok(_) => log::info!("Part menus: {name} hook at {address:#x}"),
-        Err(error) => {
-            log::error!("Part menus: could not hook {name} at {address:#x}: {error}");
-        }
-    }
+    session.patch_call(address, 5, bridge)?;
+    log::info!("Part menus: {name} hook at {address:#x}");
+
+    Ok(())
 }
 
 fn build_runtime(configs: &[PartMenuConfig]) -> Vec<RuntimeMenu> {
@@ -316,17 +305,19 @@ fn build_runtime(configs: &[PartMenuConfig]) -> Vec<RuntimeMenu> {
         .collect();
 
     for (index, config) in configs.iter().enumerate() {
-        let bar_text = config.bar.trim();
-        if bar_text.is_empty() {
+        let bar = config.bar.trim();
+        if bar.is_empty() {
             log::error!("Part menus: entry {index} has an empty bar id, skipping it");
             continue;
         }
 
-        let vanilla = vanilla_bar(bar_text);
-        let bar = match vanilla {
-            Some((_, _, canonical)) => canonical.to_string(),
-            None => bar_text.to_string(),
-        };
+        // Extending a vanilla bar in place would edit a palette node shared by every city and the editor.
+        if is_vanilla_bar(bar) {
+            log::error!(
+                "Part menus: \"{bar}\" is a vanilla bar; adding parts to a vanilla bar is not supported, skipping the menu"
+            );
+            continue;
+        }
 
         if !used_bars.insert(bar.to_ascii_uppercase()) {
             log::error!(
@@ -368,13 +359,7 @@ fn build_runtime(configs: &[PartMenuConfig]) -> Vec<RuntimeMenu> {
             continue;
         }
 
-        let resource = match resolve_resource(
-            config.resource,
-            vanilla,
-            &mut next_custom,
-            &mut used_ids,
-            &bar,
-        ) {
+        let resource = match resolve_resource(config.resource, &mut next_custom, &mut used_ids) {
             Ok(value) => value,
             Err(message) => {
                 log::error!("Part menus: \"{bar}\": {message}, skipping the menu");
@@ -400,7 +385,7 @@ fn build_runtime(configs: &[PartMenuConfig]) -> Vec<RuntimeMenu> {
             });
         }
 
-        let bar_cstr = match CString::new(bar.clone()) {
+        let bar_cstr = match CString::new(bar) {
             Ok(value) => value,
             Err(_) => {
                 log::error!("Part menus: \"{bar}\" contains a NUL byte, skipping the menu");
@@ -409,13 +394,12 @@ fn build_runtime(configs: &[PartMenuConfig]) -> Vec<RuntimeMenu> {
         };
 
         menus.push(RuntimeMenu {
-            bar,
+            bar: bar.to_string(),
             bar_cstr,
             parts,
             resource,
             rules,
-            vanilla_slot: vanilla.map(|(_, slot, _)| slot),
-            node: 0,
+            node: MenuNode::Pending,
             clones: Vec::new(),
         });
     }
@@ -425,45 +409,16 @@ fn build_runtime(configs: &[PartMenuConfig]) -> Vec<RuntimeMenu> {
 
 fn resolve_resource(
     choice: Option<PartMenuResource>,
-    vanilla: Option<(u32, usize, &'static str)>,
     next_custom: &mut u32,
     used_ids: &mut HashSet<u32>,
-    bar: &str,
 ) -> std::result::Result<Resource, String> {
     match choice {
-        None => match vanilla {
-            Some((id, _, _)) => Ok(Resource::Vanilla(id)),
-            None => allocate_custom(next_custom, used_ids).map(Resource::Custom),
-        },
+        None | Some(PartMenuResource::Custom) => {
+            allocate_custom(next_custom, used_ids).map(Resource::Custom)
+        }
         Some(PartMenuResource::None) => Ok(Resource::None),
-        Some(PartMenuResource::Custom) => {
-            if vanilla.is_some() {
-                Err("a vanilla bar cannot use a custom resource".to_string())
-            } else {
-                allocate_custom(next_custom, used_ids).map(Resource::Custom)
-            }
-        }
-        Some(PartMenuResource::Vanilla(id)) => vanilla_resource(vanilla, id, bar),
-        Some(PartMenuResource::CustomId(id)) => {
-            if vanilla.is_some() {
-                return Err("a vanilla bar cannot use a custom resource".to_string());
-            }
-            Ok(Resource::Custom(id))
-        }
-    }
-}
-
-fn vanilla_resource(
-    vanilla: Option<(u32, usize, &'static str)>,
-    id: u32,
-    bar: &str,
-) -> std::result::Result<Resource, String> {
-    match vanilla {
-        Some((vanilla_id, _, _)) if vanilla_id == id => Ok(Resource::Vanilla(id)),
-        Some(_) => Err(format!("bar \"{bar}\" does not match resource id {id}")),
-        None => Err(format!(
-            "resource id {id} needs a vanilla bar (ITEM_HULL, ITEM_ARMOR, ITEM_FUEL, ITEM_AMMO or ITEM_LEG)"
-        )),
+        Some(PartMenuResource::Vanilla(id)) => Ok(Resource::Vanilla(id)),
+        Some(PartMenuResource::CustomId(id)) => Ok(Resource::Custom(id)),
     }
 }
 
@@ -484,15 +439,12 @@ fn allocate_custom(
     ))
 }
 
-fn vanilla_bar(bar: &str) -> Option<(u32, usize, &'static str)> {
-    match bar.to_ascii_uppercase().as_str() {
-        "ITEM_HULL" => Some((10, HULL_SLOT, "ITEM_HULL")),
-        "ITEM_ARMOR" => Some((20, ARMOR_SLOT, "ITEM_ARMOR")),
-        "ITEM_FUEL" => Some((30, FUEL_SLOT, "ITEM_FUEL")),
-        "ITEM_AMMO" => Some((40, AMMO_SLOT, "ITEM_AMMO")),
-        "ITEM_LEG" => Some((50, LEG_SLOT, "ITEM_LEG")),
-        _ => None,
-    }
+/// True for the five bars the vanilla shops and the shipworks palette already own.
+fn is_vanilla_bar(bar: &str) -> bool {
+    matches!(
+        bar.to_ascii_uppercase().as_str(),
+        "ITEM_HULL" | "ITEM_ARMOR" | "ITEM_FUEL" | "ITEM_AMMO" | "ITEM_LEG"
+    )
 }
 
 /// Called from the shop-generation hook after the city shop node exists.
@@ -501,23 +453,15 @@ fn vanilla_bar(bar: &str) -> Option<(u32, usize, &'static str)> {
 ///
 /// Must run on the game's main thread while `shop_node` is a live city shop
 /// node and `ALL_PARTS` has been loaded.
-pub(crate) unsafe fn inject_menus(shop_node: usize, city: usize, city_type: Option<u32>) {
+pub(crate) unsafe fn inject_menus(shop_node: usize, city_type: Option<u32>) {
     if shop_node == 0 {
         return;
     }
 
-    let menu_count = menus().len();
-    let mut city_bits = vec![false; menu_count];
-
-    for (index, city_enabled) in city_bits.iter_mut().enumerate() {
-        let (vanilla, bar, bar_cstr, resource) = {
+    for index in 0..menus().len() {
+        let (bar, bar_cstr) = {
             let menu = &menus()[index];
-            (
-                menu.vanilla_slot.is_some(),
-                menu.bar.clone(),
-                menu.bar_cstr.clone(),
-                menu.resource,
-            )
+            (menu.bar.clone(), menu.bar_cstr.clone())
         };
 
         let rule = {
@@ -529,13 +473,8 @@ pub(crate) unsafe fn inject_menus(shop_node: usize, city: usize, city_type: Opti
         };
 
         let enabled = rng::random_f32() < probability;
-        *city_enabled = enabled;
-        if !enabled || vanilla {
+        if !enabled {
             continue;
-        }
-
-        if let Resource::Custom(id) = resource {
-            write_resource_name(id, &bar);
         }
 
         if !ensure_built(index) {
@@ -564,21 +503,13 @@ pub(crate) unsafe fn inject_menus(shop_node: usize, city: usize, city_type: Opti
         }
         log::debug!("Part menus: \"{bar}\" spawned with {count} stock");
     }
-
-    if city != 0 {
-        city_map().insert(city, city_bits);
-    }
 }
 
 unsafe fn ensure_built(index: usize) -> bool {
-    if menus()[index].node != 0 {
-        return true;
-    }
-
-    let node = create_node("PART_MENU");
-    if node == 0 {
-        log::error!("Part menus: could not allocate a library node");
-        return false;
+    match menus()[index].node {
+        MenuNode::Built(_) => return true,
+        MenuNode::Unusable => return false,
+        MenuNode::Pending => {}
     }
 
     let (bar, resource, parts_len) = {
@@ -586,15 +517,33 @@ unsafe fn ensure_built(index: usize) -> bool {
         (menu.bar.clone(), menu.resource, menu.parts.len())
     };
 
-    // Vanilla resource bars are loot prototypes.
-    // Make the configured bar prototype loot too, so a bought bar is a resource item rather than a placeable hull body.
-    mark_prototype_loot(&bar);
-
+    // Name the resource before anything is allocated: a taken id must not leave a node behind.
     if let Resource::Custom(id) = resource {
         if !write_resource_name(id, &bar) {
+            menus()[index].node = MenuNode::Unusable;
             return false;
         }
     }
+
+    // A menu whose parts are all unknown would only add an empty bar to the shop.
+    if !has_known_part(index) {
+        log::error!(
+            "Part menus: \"{bar}\" has no part that exists in parts.seria, skipping the menu"
+        );
+        menus()[index].node = MenuNode::Unusable;
+        return false;
+    }
+
+    let node = create_node("PART_MENU");
+    if node == 0 {
+        log::error!("Part menus: could not allocate a library node");
+        menus()[index].node = MenuNode::Unusable;
+        return false;
+    }
+
+    // Vanilla resource bars are loot prototypes.
+    // Make the configured bar prototype loot too, so a bought bar is a resource item rather than a placeable hull body.
+    mark_prototype_loot(&bar);
 
     let unlimited = resource == Resource::None;
     let count = if unlimited { UNLIMITED_COUNT } else { 1 };
@@ -624,7 +573,14 @@ unsafe fn ensure_built(index: usize) -> bool {
         menus()[index].clones.push(clone);
     }
 
-    menus()[index].node = node;
+    if added == 0 {
+        free_node(node);
+        log::error!("Part menus: no part of \"{bar}\" could be added, skipping the menu");
+        menus()[index].node = MenuNode::Unusable;
+        return false;
+    }
+
+    menus()[index].node = MenuNode::Built(node);
     log::info!(
         "Part menus: built \"{bar}\" with {added}/{parts_len} part(s), resource {}",
         match resource {
@@ -636,93 +592,35 @@ unsafe fn ensure_built(index: usize) -> bool {
     true
 }
 
-unsafe fn ensure_augmented(index: usize, editor: bool) {
-    let menu_count = menus().len();
-    let (slot, parts_len, resource) = {
-        let menu = &menus()[index];
-        let Some(slot) = menu.vanilla_slot else {
-            return;
-        };
-        (slot, menu.parts.len(), menu.resource)
+/// True when at least one configured part id exists in the global part library.
+unsafe fn has_known_part(index: usize) -> bool {
+    for part_index in 0..menus()[index].parts.len() {
+        let oid = menus()[index].parts[part_index].oid.clone();
+        let all_parts = *(ALL_PARTS as *const usize);
+        if all_parts != 0 && find_child(all_parts, &oid).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Releases a private node that was never linked into the game.
+unsafe fn free_node(node: usize) {
+    let free: FreeFn = std::mem::transmute(FREE);
+    let (children, joints, registered) = {
+        let node_ref = &*(node as *const Node);
+        (
+            node_ref.children.head.cast::<std::ffi::c_void>(),
+            node_ref.joints.head.cast::<std::ffi::c_void>(),
+            node_ref.registered_links.head.cast::<std::ffi::c_void>(),
+        )
     };
-
-    if !editor {
-        let city = *(CURRENT_LOCATION as *const usize);
-        if city == 0 {
-            return;
-        }
-        let enabled = city_map()
-            .get(&city)
-            .and_then(|bits| bits.get(index).copied());
-        let enabled = match enabled {
-            Some(value) => value,
-            None => {
-                let city_type = current_city_type(city);
-                let value = match pick_rule(&menus()[index].rules, city_type) {
-                    Some(rule) => rng::random_f32() < rule.probability,
-                    None => false,
-                };
-                city_map()
-                    .entry(city)
-                    .or_insert_with(|| vec![false; menu_count])[index] = value;
-                value
-            }
-        };
-        if !enabled {
-            return;
+    for head in [children, joints, registered] {
+        if !head.is_null() {
+            free(head);
         }
     }
-
-    let node = *(slot as *const usize);
-    if node == 0 {
-        return;
-    }
-
-    let no_gating = resource == Resource::None;
-    let unlimited = editor || no_gating;
-    let count = if unlimited { UNLIMITED_COUNT } else { 1 };
-    let bar = menus()[index].bar.clone();
-
-    for part_index in 0..parts_len {
-        let (cstr, oid, configured_cost) = {
-            let menu = &menus()[index];
-            let part = &menu.parts[part_index];
-            (part.cstr.clone(), part.oid.clone(), part.cost)
-        };
-
-        if let Some(existing) = find_child(node, &oid) {
-            apply_clone_state(existing, editor, no_gating);
-            continue;
-        }
-
-        let clone = define_part(&cstr, node, count);
-        if clone == 0 {
-            log::warn!("Part menus: \"{bar}\": part \"{oid}\" does not exist, skipping it");
-            continue;
-        }
-        let native_cost = resource_count(clone);
-        let cost = configured_cost
-            .map(NonZeroU32::get)
-            .unwrap_or(match resource {
-                Resource::Vanilla(_) => native_cost.max(1),
-                _ => 1,
-            });
-        let resource_id = match resource {
-            Resource::None => None,
-            Resource::Vanilla(id) | Resource::Custom(id) => Some(id),
-        };
-        menus()[index].parts[part_index].cost = NonZeroU32::new(cost);
-        register_clone(clone, resource_id, cost);
-        apply_clone_state(clone, editor, no_gating);
-        log::debug!(
-            "Part menus: added part to the \"{bar}\" menu (cost {cost} unit(s), resource {})",
-            match resource {
-                Resource::Vanilla(id) => format!("id {id}"),
-                Resource::Custom(id) => format!("id {id}"),
-                Resource::None => "none".to_string(),
-            }
-        );
-    }
+    free(node as *mut std::ffi::c_void);
 }
 
 /// Creates or remembers the private stats record for one menu clone.
@@ -875,7 +773,7 @@ unsafe extern "C" fn hover(hovered: usize, body: usize) -> u8 {
 
     let editor = *(LOAD_CONSTRUCTOR_OR_EDITOR as *const u8) != 0;
 
-    if let Some(index) = find_menu(&oid, false) {
+    if let Some(index) = find_menu(&oid) {
         if !bar_in_current_row(body, editor) {
             return original(hovered, body);
         }
@@ -885,11 +783,10 @@ unsafe extern "C" fn hover(hovered: usize, body: usize) -> u8 {
 
         let (node, no_gating, clone_count) = {
             let menu = &menus()[index];
-            (
-                menu.node,
-                menu.resource == Resource::None,
-                menu.clones.len(),
-            )
+            let MenuNode::Built(node) = menu.node else {
+                return original(hovered, body);
+            };
+            (node, menu.resource == Resource::None, menu.clones.len())
         };
         for clone_index in 0..clone_count {
             let clone = menus()[index].clones[clone_index];
@@ -907,12 +804,6 @@ unsafe extern "C" fn hover(hovered: usize, body: usize) -> u8 {
         *slot = saved_node;
         restore_oid(body, &saved);
         return result;
-    }
-
-    if let Some(index) = find_menu(&oid, true) {
-        if bar_in_current_row(body, editor) {
-            ensure_augmented(index, editor);
-        }
     }
 
     original(hovered, body)
@@ -977,17 +868,9 @@ unsafe extern "C" fn click(context: usize, gui: usize, button: u32, value: f32) 
 
 unsafe fn begin_click_rename() -> Vec<(usize, String)> {
     let mut saved = Vec::new();
-    let editor = *(LOAD_CONSTRUCTOR_OR_EDITOR as *const u8) != 0;
-    let node = if editor {
-        *(CONSTRUCTOR_LIBRARY as *const usize)
-    } else {
-        let city = *(CURRENT_LOCATION as *const usize);
-        if city == 0 {
-            0
-        } else {
-            *((city + SHOP_NODE_OFFSET) as *const usize)
-        }
-    };
+
+    // `click` only gets here in the editor, so the palette is the node that owns the bars.
+    let node = *(CONSTRUCTOR_LIBRARY as *const usize);
     if node == 0 {
         return saved;
     }
@@ -1032,19 +915,6 @@ unsafe fn get_stats(part: usize) -> *mut PartStats {
     get_stats_by_index(as_body(part).part_index)
 }
 
-/// Returns how many resource entries the part's shared stats currently have.
-unsafe fn resource_count(part: usize) -> u32 {
-    let stats = get_stats(part);
-    if stats.is_null() {
-        return 0;
-    }
-    let resources = stats_resources(stats);
-    if resources.end <= resources.begin {
-        return 0;
-    }
-    ((resources.end as usize - resources.begin as usize) / size_of::<u32>()) as u32
-}
-
 /// Returns the part's money price (`Stats.m_price`).
 unsafe fn bar_price(part: usize) -> i32 {
     let stats = get_stats(part);
@@ -1054,32 +924,18 @@ unsafe fn bar_price(part: usize) -> i32 {
     (*stats).price
 }
 
-fn find_menu(oid: &str, augmentation: bool) -> Option<usize> {
-    menus()
-        .iter()
-        .position(|menu| menu.vanilla_slot.is_some() == augmentation && menu.bar == oid)
+fn find_menu(oid: &str) -> Option<usize> {
+    menus().iter().position(|menu| menu.bar == oid)
 }
 
 fn is_custom_bar(oid: &str) -> bool {
-    find_menu(oid, false).is_some()
+    find_menu(oid).is_some()
 }
 
 fn pick_rule(rules: &[RuntimeRule], city_type: Option<u32>) -> Option<&RuntimeRule> {
     rules.iter().find(|rule| {
         rule.city_types.is_empty() || city_type.is_some_and(|city| rule.city_types.contains(&city))
     })
-}
-
-unsafe fn current_city_type(city: usize) -> Option<u32> {
-    if city == 0 {
-        return None;
-    }
-    let value = *((city + CITY_TYPE_OFFSET) as *const i32);
-    if (1..=7).contains(&value) {
-        Some(value as u32)
-    } else {
-        None
-    }
 }
 
 unsafe fn create_node(name: &str) -> usize {
@@ -1092,17 +948,26 @@ unsafe fn create_node(name: &str) -> usize {
     let constructor: NodeConstructorFn = std::mem::transmute(NODE_CONSTRUCTOR);
     let node = constructor(raw);
     if node == 0 {
+        let free: FreeFn = std::mem::transmute(FREE);
+        free(raw as *mut std::ffi::c_void);
         return 0;
     }
 
-    let copy: CopyStringFn = std::mem::transmute(COPY_STRING);
-    let name_field = &mut as_node(node).name;
-    copy(
-        name_field as *mut EscadraString as usize,
-        name.as_ptr() as *const c_char,
-        name.len(),
-    );
+    assign_string(&mut as_node(node).name, name);
     node
+}
+
+/// Writes `text` into a game-owned `EscadraString` with the game's own string assign.
+///
+/// `EscadraString::set_string` reallocates with Rust's allocator, but these strings are owned by the game.
+/// `CopyString` reuses the current buffer or reallocates and frees it through the game's own allocator.
+unsafe fn assign_string(string: &mut EscadraString, text: &str) {
+    let copy: CopyStringFn = std::mem::transmute(COPY_STRING);
+    copy(
+        string as *mut EscadraString as usize,
+        text.as_ptr() as *const c_char,
+        text.len(),
+    );
 }
 
 unsafe fn define_part(oid: &CString, node: usize, count: i32) -> usize {
@@ -1144,12 +1009,12 @@ unsafe fn rename_to_hull(part: usize) -> Option<String> {
     }
 
     let saved = body.oid.get_string().to_owned();
-    body.oid.set_string(&"ITEM_HULL".to_owned());
+    assign_string(&mut body.oid, "ITEM_HULL");
     Some(saved)
 }
 
 unsafe fn restore_oid(part: usize, saved: &str) {
-    as_body(part).oid.set_string(&saved.to_owned());
+    assign_string(&mut as_body(part).oid, saved);
 }
 
 unsafe fn record_name(record: usize) -> Option<String> {
@@ -1175,8 +1040,7 @@ unsafe fn write_resource_name(id: u32, name: &str) -> bool {
         return false;
     }
 
-    let copy: CopyStringFn = std::mem::transmute(COPY_STRING);
-    copy(record, name.as_ptr() as *const c_char, name.len());
+    assign_string(&mut *(record as *mut EscadraString), name);
     true
 }
 

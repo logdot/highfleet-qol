@@ -4,22 +4,21 @@
 //! If that file does not exist, QOL creates one using [`Config::default`].
 //! Most users can change the generated JSON file directly without needing to work with Rust code.
 
-use std::{collections::HashMap, error::Error, fmt, num::NonZeroU32};
+use std::{collections::HashMap, error::Error};
 
 use highfleet::general::EscadraString;
-use serde::{
-    de::{self, Deserializer, Visitor},
-    Deserialize, Serialize,
-};
+use serde::{de::Deserializer, Deserialize, Serialize};
 
 mod elevation_rules;
 mod loadout;
+mod part_menus;
 mod plane;
 mod refuel;
 mod speed;
 
 pub use elevation_rules::ElevationRules;
 pub use loadout::{ConfigItemMunition, ConfigLoadout};
+pub use part_menus::{PartMenuConfig, PartMenuPart, PartMenuResource};
 pub use plane::{ConfigPlane, DEFAULT_PLANE_HEALTH};
 pub use refuel::RefuelConfig;
 pub use speed::{SpeedConfig, SpeedCurve, SpeedPreset};
@@ -136,16 +135,32 @@ pub struct Config {
     pub elevation_rules: ElevationRules,
 }
 
+fn default_enabled() -> bool {
+    true
+}
+
+fn default_sell_multiplier() -> f32 {
+    1.0
+}
+
 /// Controls how often and in what quantity one part can appear in city shops.
+///
+/// The same rule shape is used by the `rules` of a [`PartMenuConfig`], so every field can be omitted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ShopPart {
     /// Chance that the part will be added when a shop is generated.
     ///
     /// Use a value from `0.0` (never) to `1.0` (always). For example, `0.25` is a 25% chance.
+    /// The default is `1.0`.
     pub probability: f32,
     /// Smallest number of copies that can be added when the chance succeeds.
+    ///
+    /// The default is `1`.
     pub min_parts: u32,
     /// Largest number of copies that can be added when the chance succeeds.
+    ///
+    /// The default is `1`.
     pub max_parts: u32,
     /// City type numbers where this rule is allowed to apply.
     ///
@@ -165,29 +180,32 @@ pub struct ShopPart {
     pub city_types: Vec<u32>,
 }
 
-/// Accepts either a single `ShopPart` object or an array of `ShopPart` objects.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum OneOrMany {
-    Many(Vec<ShopPart>),
-    One(ShopPart),
-}
-
-impl OneOrMany {
-    fn into_vec(self) -> Vec<ShopPart> {
-        match self {
-            OneOrMany::One(part) => vec![part],
-            OneOrMany::Many(parts) => parts,
+impl Default for ShopPart {
+    fn default() -> Self {
+        Self {
+            probability: 1.0,
+            min_parts: 1,
+            max_parts: 1,
+            city_types: Vec::new(),
         }
     }
 }
 
-fn default_enabled() -> bool {
-    true
+/// Accepts either a single item or an array of items.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum OneOrMany<T> {
+    Many(Vec<T>),
+    One(T),
 }
 
-fn default_sell_multiplier() -> f32 {
-    1.0
+impl<T> OneOrMany<T> {
+    fn into_vec(self) -> Vec<T> {
+        match self {
+            Self::One(value) => vec![value],
+            Self::Many(values) => values,
+        }
+    }
 }
 
 /// Custom deserializer for `shop_parts`.
@@ -199,201 +217,23 @@ fn deserialize_shop_parts<'de, D>(
 where
     D: Deserializer<'de>,
 {
-    let raw: HashMap<String, OneOrMany> = HashMap::deserialize(deserializer)?;
+    let raw: HashMap<String, OneOrMany<ShopPart>> = HashMap::deserialize(deserializer)?;
     Ok(raw.into_iter().map(|(k, v)| (k, v.into_vec())).collect())
 }
 
-/// One custom part menu: a shop bar (and optional shipworks button) plus the parts it offers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PartMenuConfig {
-    /// `m_oid` of the shop bar / constructor button.
-    ///
-    /// For a new menu the oid must exist in `parts.seria` and have a record in `OL.seria`.
-    /// That record supplies the icon and name.
-    /// For a vanilla bar oid (`ITEM_HULL`, `ITEM_ARMOR`, `ITEM_FUEL`, `ITEM_AMMO` or `ITEM_LEG`) the parts are added to that existing menu instead.
-    pub bar: String,
-    /// Parts offered by the menu, in order.
-    ///
-    /// A bare string uses the part's native resource count for a vanilla bar and one unit for a custom resource.
-    /// The object form accepts an explicit `cost`:
-    ///
-    /// ```json
-    /// "parts": ["MDL_QUARTERS_01", { "oid": "MDL_GENERATOR_01", "cost": 2 }]
-    /// ```
-    #[serde(default)]
-    pub parts: Vec<PartMenuPart>,
-    /// Which resource the menu spends.
-    ///
-    /// Omitted means "auto": a vanilla bar uses its own resource and any other bar gets a new custom resource.
-    /// `"none"` disables resource gating (the parts cost money only).
-    /// `"custom"` forces a new custom resource.
-    /// `"hull"`, `"armor"`, `"fuel"`, `"ammo"`, `"leg"` or the matching numeric id (`10`, `20`, `30`, `40`, `50`) select a vanilla resource; the bar oid must then be the matching `ITEM_*` bar.
-    #[serde(default)]
-    pub resource: Option<PartMenuResource>,
-    /// Spawn rules, one object or an array of objects.
-    ///
-    /// The first rule whose `city_types` matches the current city is used; an empty list matches every city type.
-    /// For a new bar `min_parts`/`max_parts` are its starting stock and `probability` decides whether it appears.
-    /// For a vanilla bar the stock is the game's, so only `probability` and `city_types` are used.
-    #[serde(default, deserialize_with = "deserialize_part_menu_rules")]
-    pub rules: Vec<PartMenuRule>,
-}
-
-/// One part inside a [`PartMenuConfig`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum PartMenuPart {
-    /// A part id.
-    ///
-    /// A vanilla bar uses the part's native resource count; a custom resource uses one unit.
-    Name(String),
-    /// A part id with an explicit resource cost.
-    Detailed {
-        /// Part id (`m_oid` in `parts.seria`).
-        oid: String,
-        /// Resource units one copy costs.
-        /// It must be at least 1.
-        #[serde(default = "default_menu_cost")]
-        cost: NonZeroU32,
-    },
-}
-
-impl PartMenuPart {
-    /// Returns the part id and its explicit resource cost, if one was given.
-    #[must_use]
-    pub fn oid_and_cost(&self) -> (&str, Option<NonZeroU32>) {
-        match self {
-            Self::Name(oid) => (oid, None),
-            Self::Detailed { oid, cost } => (oid, Some(*cost)),
-        }
+/// Returns the `shop_parts` entries that should be injected into city shops.
+///
+/// The list is ignored while `enable_shop_parts` is off, so leftover entries cannot silently re-enable the feature.
+#[must_use]
+pub fn shop_parts_to_inject(
+    enable: bool,
+    parts: &HashMap<String, Vec<ShopPart>>,
+) -> HashMap<String, Vec<ShopPart>> {
+    if enable {
+        parts.clone()
+    } else {
+        HashMap::new()
     }
-}
-
-/// The resource a [`PartMenuConfig`] spends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PartMenuResource {
-    /// No resource gating; the parts cost money only.
-    None,
-    /// A new custom resource allocated at startup.
-    Custom,
-    /// A vanilla resource id: `10` hull, `20` armor, `30` fuel, `40` ammo, `50` leg.
-    Vanilla(u32),
-    /// A specific unused custom resource id.
-    CustomId(u32),
-}
-
-impl<'de> Deserialize<'de> for PartMenuResource {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct ResourceVisitor;
-
-        impl Visitor<'_> for ResourceVisitor {
-            type Value = PartMenuResource;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a part-menu resource name or id")
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                match value.to_ascii_lowercase().as_str() {
-                    "none" => Ok(PartMenuResource::None),
-                    "custom" => Ok(PartMenuResource::Custom),
-                    "hull" => Ok(PartMenuResource::Vanilla(10)),
-                    "armor" => Ok(PartMenuResource::Vanilla(20)),
-                    "fuel" => Ok(PartMenuResource::Vanilla(30)),
-                    "ammo" => Ok(PartMenuResource::Vanilla(40)),
-                    "leg" => Ok(PartMenuResource::Vanilla(50)),
-                    _ => Err(E::custom(format!("unknown part-menu resource \"{value}\""))),
-                }
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                let id = u32::try_from(value)
-                    .map_err(|_| E::custom("part-menu resource id is too large"))?;
-                match id {
-                    10 | 20 | 30 | 40 | 50 => Ok(PartMenuResource::Vanilla(id)),
-                    61..=98 => Ok(PartMenuResource::CustomId(id)),
-                    _ => Err(E::custom(format!(
-                        "part-menu resource id {id} is not a vanilla id and is outside 61..=98"
-                    ))),
-                }
-            }
-        }
-
-        deserializer.deserialize_any(ResourceVisitor)
-    }
-}
-
-impl Serialize for PartMenuResource {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::None => serializer.serialize_str("none"),
-            Self::Custom => serializer.serialize_str("custom"),
-            Self::Vanilla(id) | Self::CustomId(id) => serializer.serialize_u32(*id),
-        }
-    }
-}
-
-/// One spawn rule for a [`PartMenuConfig`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PartMenuRule {
-    /// Chance that the menu appears in a matching city.
-    ///
-    /// `1.0` always appears and `0.25` is a 25% chance.
-    #[serde(default = "default_menu_probability")]
-    pub probability: f32,
-    /// Smallest stock the new bar can start with.
-    #[serde(default = "default_menu_count")]
-    pub min_parts: u32,
-    /// Largest stock the new bar can start with.
-    #[serde(default = "default_menu_count")]
-    pub max_parts: u32,
-    /// City type numbers where this rule applies; empty means every city type.
-    #[serde(default)]
-    pub city_types: Vec<u32>,
-}
-
-/// Accepts one [`PartMenuRule`] or an array of them.
-fn deserialize_part_menu_rules<'de, D>(deserializer: D) -> Result<Vec<PartMenuRule>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany {
-        Many(Vec<PartMenuRule>),
-        One(PartMenuRule),
-    }
-
-    let raw: Option<OneOrMany> = Option::deserialize(deserializer)?;
-    Ok(match raw {
-        None => Vec::new(),
-        Some(OneOrMany::Many(rules)) => rules,
-        Some(OneOrMany::One(rule)) => vec![rule],
-    })
-}
-
-fn default_menu_probability() -> f32 {
-    1.0
-}
-
-fn default_menu_count() -> u32 {
-    1
-}
-
-fn default_menu_cost() -> NonZeroU32 {
-    NonZeroU32::new(1).expect("1 is nonzero")
 }
 
 impl Default for Config {
@@ -500,69 +340,39 @@ mod tests {
     }
 
     #[test]
-    fn part_menus_accept_names_costs_and_single_or_multiple_rules() {
+    fn the_part_menus_section_is_read_into_the_config() {
         let json = OLD_CONFIG.replacen(
             "\"planes\"",
-            r#""part_menus": [
-            {
-                "bar": "ITEM_PAPERS",
-                "parts": ["MDL_QUARTERS_01", { "oid": "MDL_GENERATOR_01", "cost": 2 }],
-                "resource": "custom",
-                "rules": { "probability": 0.5, "min_parts": 4, "max_parts": 12, "city_types": [3] }
-            },
-            {
-                "bar": "ITEM_ARMOR",
-                "parts": ["MDL_ARMOR1X1_01"],
-                "rules": [
-                    { "probability": 1.0 },
-                    { "probability": 0.25, "city_types": [7] }
-                ]
-            }
-        ],
+            r#""part_menus": [{ "bar": "ITEM_PAPERS", "parts": ["MDL_QUARTERS_01"] }],
         "planes""#,
             1,
         );
         let config: Config = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(config.part_menus.len(), 2);
-
-        let papers = &config.part_menus[0];
-        assert_eq!(papers.bar, "ITEM_PAPERS");
-        assert_eq!(papers.parts.len(), 2);
-        assert_eq!(papers.parts[0].oid_and_cost(), ("MDL_QUARTERS_01", None));
+        assert_eq!(config.part_menus.len(), 1);
+        assert_eq!(config.part_menus[0].bar, "ITEM_PAPERS");
         assert_eq!(
-            papers.parts[1].oid_and_cost(),
-            ("MDL_GENERATOR_01", NonZeroU32::new(2))
+            config.part_menus[0].parts[0].oid_and_cost(),
+            ("MDL_QUARTERS_01", None)
         );
-        assert_eq!(papers.rules.len(), 1);
-        assert_eq!(papers.rules[0].min_parts, 4);
-        assert_eq!(papers.rules[0].max_parts, 12);
-
-        let armor = &config.part_menus[1];
-        assert!(armor.resource.is_none());
-        assert_eq!(armor.rules.len(), 2);
-        assert_eq!(armor.rules[1].probability, 0.25);
-        assert_eq!(armor.rules[1].city_types, vec![7]);
     }
 
     #[test]
-    fn part_menu_resource_accepts_a_name_or_an_id() {
-        let json = OLD_CONFIG.replacen(
-            "\"planes\"",
-            r#""part_menus": [
-            { "bar": "ITEM_HULL", "parts": [], "resource": "none" },
-            { "bar": "ITEM_AMMO", "parts": [], "resource": 40 }
-        ],
-        "planes""#,
-            1,
-        );
-        let config: Config = serde_json::from_str(&json).unwrap();
+    fn a_shop_part_rule_can_omit_every_field() {
+        let rule: ShopPart = serde_json::from_str("{}").unwrap();
 
-        assert_eq!(config.part_menus[0].resource, Some(PartMenuResource::None));
-        assert_eq!(
-            config.part_menus[1].resource,
-            Some(PartMenuResource::Vanilla(40))
-        );
-        assert!(config.part_menus[0].rules.is_empty());
+        assert_eq!(rule.probability, 1.0);
+        assert_eq!(rule.min_parts, 1);
+        assert_eq!(rule.max_parts, 1);
+        assert!(rule.city_types.is_empty());
+    }
+
+    #[test]
+    fn disabled_shop_parts_are_not_injected_even_when_listed() {
+        let mut parts = HashMap::new();
+        parts.insert("MDL_QUARTERS_01".to_string(), vec![ShopPart::default()]);
+
+        assert!(shop_parts_to_inject(false, &parts).is_empty());
+        assert_eq!(shop_parts_to_inject(true, &parts).len(), 1);
     }
 }

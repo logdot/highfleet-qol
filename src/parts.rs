@@ -282,8 +282,5 @@ unsafe extern "C" fn inject_custom_parts() {
     // Part menus share this hook. They inject one bar per matching rule into
     // the same city shop node.
     #[cfg(not(feature = "1_151"))]
-    {
-        let city = *(CATEGORY_ROOT_PTR as *const usize);
-        crate::part_menus::inject_menus(category_node as usize, city, city_type);
-    }
+    crate::part_menus::inject_menus(category_node as usize, city_type);
 }

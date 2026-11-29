@@ -188,7 +188,7 @@ unsafe extern "C" fn init() -> bool {
     if config.enable_shop_parts || !part_menus.is_empty() {
         prepare_patch!(parts::patch_custom_parts(
             &mut patch_session,
-            config.shop_parts,
+            config::shop_parts_to_inject(config.enable_shop_parts, &config.shop_parts),
             part_menus
         ));
         if config.enable_shop_parts {

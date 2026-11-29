@@ -179,19 +179,20 @@ Part menus target Steam 1.163.
 
 * `bar` is the `m_oid` of the shop bar.
   It must exist in `parts.seria` and have a record in `OL.seria`, which gives it its icon and name.
-  A bar with a vanilla menu oid (`ITEM_HULL`, `ITEM_ARMOR`, `ITEM_FUEL`, `ITEM_AMMO` or `ITEM_LEG`) does not create a new bar: its `parts` are appended to that existing menu instead.
+  A vanilla bar oid (`ITEM_HULL`, `ITEM_ARMOR`, `ITEM_FUEL`, `ITEM_AMMO` or `ITEM_LEG`) cannot be extended.
 * `parts` are the parts offered by the menu, in order.
-  A bare string uses the part's native resource count for a vanilla bar (a 2x1 armor plate costs two units) and one unit for a custom resource.
+  A bare string costs one resource unit.
   The object form sets an explicit `cost`.
 * `resource` selects what the menu spends:
-  * omitted: a vanilla bar uses its own resource and any other bar gets a new custom resource;
+  * omitted: a new custom resource;
   * `"custom"`: a new custom resource, independent of hull/armor/fuel/ammo/leg;
-  * `"hull"`, `"armor"`, `"fuel"`, `"ammo"`, `"leg"` or `10`/`20`/`30`/`40`/`50`: the matching vanilla resource, and the bar oid must then be the matching `ITEM_*` bar;
+  * `"hull"`, `"armor"`, `"fuel"`, `"ammo"`, `"leg"` or `10`/`20`/`30`/`40`/`50`: the matching vanilla resource name and icon;
+  * a number in `61` to `98`: that specific custom resource id;
   * `"none"`: no resource gating, so the parts cost money only.
 * `rules` is one rule or an array.
+  The fields are the same as a `shop_parts` rule.
   The first rule whose `city_types` matches the current city is used, and an empty list matches every city type.
-  `probability` decides whether the menu appears, and for a new bar `min_parts`/`max_parts` are its starting stock.
-  For a vanilla bar the stock is the game's, so only `probability` and `city_types` matter.
+  `probability` decides whether the menu appears, and `min_parts`/`max_parts` are its starting stock.
   An omitted `rules` means one rule with probability 1 and stock 1.
 
 Each resource unit is one use of the bar: with stock 20 and a part that costs 2, that part can be bought ten times.
