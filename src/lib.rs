@@ -50,6 +50,20 @@ const TARGET_BUILD: &str = if cfg!(feature = "1_151") {
 // QoL uses absolute game addresses, regardless of the version reported by the loader.
 const IMAGE_BASE: usize = 0x140000000;
 
+/// Game CRT `malloc` IAT thunk, used as the allocator for `highfleet-rs` native containers.
+#[cfg(feature = "1_151")]
+const GAME_MALLOC: usize = 0x14030b696;
+/// Game CRT `malloc` IAT thunk, used as the allocator for `highfleet-rs` native containers.
+#[cfg(not(feature = "1_151"))]
+const GAME_MALLOC: usize = 0x140336630;
+
+/// Game CRT `free` IAT thunk, paired with [`GAME_MALLOC`].
+#[cfg(feature = "1_151")]
+const GAME_FREE: usize = 0x14030b690;
+/// Game CRT `free` IAT thunk, paired with [`GAME_MALLOC`].
+#[cfg(not(feature = "1_151"))]
+const GAME_FREE: usize = 0x14033662a;
+
 #[no_mangle]
 unsafe extern "C" fn init() -> bool {
     match patchy::ProcessModule::main() {
@@ -65,6 +79,15 @@ unsafe extern "C" fn init() -> bool {
             log::error!("Refusing to load QoL: unable to locate the game executable: {error}");
             return false;
         }
+    }
+
+    let game_allocator = highfleet::allocator::Allocator {
+        alloc: std::mem::transmute::<usize, highfleet::allocator::AllocFn>(GAME_MALLOC),
+        free: std::mem::transmute::<usize, highfleet::allocator::FreeFn>(GAME_FREE),
+    };
+    if let Err(error) = highfleet::allocator::init(game_allocator) {
+        log::error!("Refusing to load QoL: unable to initialize game allocator: {error}");
+        return false;
     }
 
     let config = Config::load("Modloader/config/qol.json");

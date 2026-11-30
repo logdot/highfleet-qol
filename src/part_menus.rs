@@ -14,11 +14,12 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::{c_char, CString},
-    mem::{offset_of, size_of},
+    mem::size_of,
     num::NonZeroU32,
 };
 
-use highfleet::general::{EscadraString, Node};
+use highfleet::allocator;
+use highfleet::general::{CVec, EscadraString, Node};
 use highfleet::v1_163::{Body, PartStats};
 use patchy::{CallBridge, FlagPolicy, KeepReturn, PatchSession, Result, StackAlignment};
 
@@ -30,12 +31,8 @@ use crate::{
 
 #[cfg(not(feature = "1_151"))]
 mod addresses {
-    /// `New` / `operator new`.
-    pub const NEW: usize = 0x140334094;
     /// `Node::Node`.
     pub const NODE_CONSTRUCTOR: usize = 0x14027f200;
-    /// `CopyString(dest, src, len)`.
-    pub const COPY_STRING: usize = 0x1400056e0;
     /// `BottomMenu_(hovered element, hovered body)`.
     pub const BOTTOM_MENU: usize = 0x14020d820;
     /// `ClickFunc(context, gui, button, value)`.
@@ -64,8 +61,6 @@ mod addresses {
     pub const INIT_STATS_COPY: usize = 0x1402815d0;
     /// `GetStats(part_index)`.
     pub const GET_STATS: usize = 0x140281e00;
-    /// The game CRT `free`, matching `New`.
-    pub const FREE: usize = 0x1403340d0;
 }
 
 #[cfg(not(feature = "1_151"))]
@@ -74,48 +69,12 @@ use addresses::*;
 /// `PLAYER_ESCADRA + part inventory node`.
 const PLAYER_INVENTORY_OFFSET: usize = 0x520;
 
-/// Full native `Stats` record size.
-///
-/// `highfleet-rs` models only the first `0x150` bytes as [`PartStats`]; `initStats1` allocates this
-/// larger native record.
-const STATS_SIZE: usize = 0x188;
-/// `Stats.m_resources` (a three-pointer `std::vector<u32>`) starts here.
-///
-/// It sits inside [`PartStats::unknown_008ch`], which starts at `0x8c`; the compile-time assert
-/// below pins the two offsets together.
-const STATS_RESOURCES_OFFSET: usize = 0x98;
 /// Class code of a serialized `Body`.
 const CODE_BODY: u64 = 15;
 
 /// First and last unused ids in the game's resource table.
 const FIRST_CUSTOM_RESOURCE: u32 = 61;
 const LAST_CUSTOM_RESOURCE: u32 = 98;
-
-/// Native `Stats.m_resources` header: a three-pointer `std::vector<u32>`.
-#[repr(C)]
-struct StatsResources {
-    begin: *mut u32,
-    end: *mut u32,
-    capacity: *mut u32,
-}
-
-const _: () = {
-    assert!(offset_of!(PartStats, unknown_008ch) == 0x8c);
-    assert!(offset_of!(PartStats, unknown_008ch) + 0x0c == STATS_RESOURCES_OFFSET);
-    assert!(size_of::<StatsResources>() == 0x18);
-};
-
-/// Native `StatList` vector header: base, initialized end, reserved end.
-#[repr(C)]
-struct StatsList {
-    base: *mut *mut PartStats,
-    end: *mut *mut PartStats,
-    capacity: *mut *mut PartStats,
-}
-
-const _: () = {
-    assert!(size_of::<StatsList>() == 0x18);
-};
 
 unsafe fn as_body(pointer: usize) -> &'static mut Body {
     &mut *(pointer as *mut Body)
@@ -125,26 +84,19 @@ unsafe fn as_node(pointer: usize) -> &'static mut Node {
     &mut *(pointer as *mut Node)
 }
 
-unsafe fn stats_resources(stats: *mut PartStats) -> &'static mut StatsResources {
-    &mut *((stats as *mut u8).add(STATS_RESOURCES_OFFSET) as *mut StatsResources)
-}
-
-unsafe fn stats_list() -> &'static mut StatsList {
-    &mut *(STAT_LIST_BASE as *mut StatsList)
+unsafe fn stats_list() -> &'static mut CVec<*mut PartStats> {
+    &mut *(STAT_LIST_BASE as *mut CVec<*mut PartStats>)
 }
 
 /// A part clone in a no-gating menu still needs a large count because the money
 /// path decrements the clone.
 const UNLIMITED_COUNT: i32 = i32::MAX;
 
-type NewFn = unsafe extern "C" fn(usize) -> usize;
 type NodeConstructorFn = unsafe extern "C" fn(usize) -> usize;
-type CopyStringFn = unsafe extern "C" fn(usize, *const c_char, usize);
 type DefinePartFn = unsafe extern "C" fn(usize, *const c_char, usize, i32) -> usize;
 type HoverFn = unsafe extern "C" fn(usize, usize) -> u8;
 type ClickFn = unsafe extern "C" fn(usize, usize, u32, f32);
 type InitStatsCopyFn = unsafe extern "C" fn(usize, usize) -> usize;
-type FreeFn = unsafe extern "C" fn(*mut std::ffi::c_void);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Resource {
@@ -613,7 +565,6 @@ unsafe fn has_known_part(index: usize) -> bool {
 
 /// Releases a private node that was never linked into the game.
 unsafe fn free_node(node: usize) {
-    let free: FreeFn = std::mem::transmute(FREE);
     let (children, joints, registered) = {
         let node_ref = &*(node as *const Node);
         (
@@ -624,10 +575,10 @@ unsafe fn free_node(node: usize) {
     };
     for head in [children, joints, registered] {
         if !head.is_null() {
-            free(head);
+            allocator::free(head);
         }
     }
-    free(node as *mut std::ffi::c_void);
+    allocator::free(node as *mut std::ffi::c_void);
 }
 
 /// Creates or remembers the private stats record for one menu clone.
@@ -654,21 +605,23 @@ unsafe fn create_private_stats(original: i32, resource_id: u32, cost: u32) -> i3
         return original;
     }
 
-    let new: NewFn = std::mem::transmute(NEW);
-    let memory = new(STATS_SIZE);
-    if memory == 0 {
+    let memory = allocator::alloc(size_of::<PartStats>());
+    if memory.is_null() {
         log::error!("Part menus: out of memory creating private part stats");
         return original;
     }
 
     let init: InitStatsCopyFn = std::mem::transmute(INIT_STATS_COPY);
-    let stats = init(memory, source as usize) as *mut PartStats;
+    let stats = init(memory as usize, source as usize) as *mut PartStats;
     if stats.is_null() {
+        allocator::free(memory);
         log::error!("Part menus: the stats copy constructor returned null");
         return original;
     }
 
-    set_stats_resources(stats, resource_id, cost);
+    let resources = &mut (*stats).resources;
+    resources.clear();
+    resources.resize(cost as usize, resource_id as i32);
     match append_stat(stats) {
         Some(index) => {
             log::debug!(
@@ -683,77 +636,17 @@ unsafe fn create_private_stats(original: i32, resource_id: u32, cost: u32) -> i3
     }
 }
 
-unsafe fn set_stats_resources(stats: *mut PartStats, resource_id: u32, cost: u32) {
-    let resources = stats_resources(stats);
-    let begin = resources.begin;
-    let capacity = resources.capacity;
-    let count = cost as usize;
-    let capacity_count = if begin.is_null() {
-        0
-    } else {
-        (capacity as usize - begin as usize) / size_of::<u32>()
-    };
-
-    if !begin.is_null() && capacity_count >= count {
-        for index in 0..count {
-            *begin.add(index) = resource_id;
-        }
-        resources.end = begin.add(count);
-        return;
-    }
-
-    let new: NewFn = std::mem::transmute(NEW);
-    let buffer = new(count * size_of::<u32>()) as *mut u32;
-    if buffer.is_null() {
-        return;
-    }
-    for index in 0..count {
-        *buffer.add(index) = resource_id;
-    }
-    if !begin.is_null() {
-        let free: FreeFn = std::mem::transmute(FREE);
-        free(begin as *mut std::ffi::c_void);
-    }
-
-    resources.begin = buffer;
-    resources.end = buffer.add(count);
-    resources.capacity = resources.end;
-}
-
 /// Appends a stats record to the game's `StatList` vector and returns its index,
-/// or `None` when the vector could not be grown.
+/// or `None` when the vector has not been initialized yet.
 unsafe fn append_stat(record: *mut PartStats) -> Option<i32> {
     let list = stats_list();
-    if list.base.is_null() {
+    if list.as_ptr().is_null() {
         return None;
     }
 
-    let count = list.end.offset_from(list.base) as usize;
-    if list.end < list.capacity {
-        *list.end = record;
-        list.end = list.end.add(1);
-        return Some(count as i32);
-    }
-
-    let capacity_count = list.capacity.offset_from(list.base) as usize;
-    let new_capacity = (capacity_count * 2).max(count + 1);
-    let new: NewFn = std::mem::transmute(NEW);
-    let new_base = new(new_capacity * size_of::<*mut PartStats>()) as *mut *mut PartStats;
-    if new_base.is_null() {
-        return None;
-    }
-
-    if count != 0 {
-        std::ptr::copy_nonoverlapping(list.base, new_base, count);
-    }
-    let free: FreeFn = std::mem::transmute(FREE);
-    free(list.base as *mut std::ffi::c_void);
-
-    *new_base.add(count) = record;
-    list.base = new_base;
-    list.end = new_base.add(count + 1);
-    list.capacity = new_base.add(new_capacity);
-    Some(count as i32)
+    let index = list.len();
+    list.insert(record);
+    Some(index as i32)
 }
 
 /// Sets a clone's per-mode state: free and unlimited in the editor (or a
@@ -951,35 +844,20 @@ fn pick_rule(rules: &[RuntimeRule], city_type: Option<u32>) -> Option<&RuntimeRu
 }
 
 unsafe fn create_node(name: &str) -> usize {
-    let new: NewFn = std::mem::transmute(NEW);
-    let raw = new(size_of::<Node>());
-    if raw == 0 {
+    let raw = allocator::alloc(size_of::<Node>());
+    if raw.is_null() {
         return 0;
     }
 
     let constructor: NodeConstructorFn = std::mem::transmute(NODE_CONSTRUCTOR);
-    let node = constructor(raw);
+    let node = constructor(raw as usize);
     if node == 0 {
-        let free: FreeFn = std::mem::transmute(FREE);
-        free(raw as *mut std::ffi::c_void);
+        allocator::free(raw);
         return 0;
     }
 
-    assign_string(&mut as_node(node).name, name);
+    as_node(node).name.set_string(name);
     node
-}
-
-/// Writes `text` into a game-owned `EscadraString` with the game's own string assign.
-///
-/// `EscadraString::set_string` reallocates with Rust's allocator, but these strings are owned by the game.
-/// `CopyString` reuses the current buffer or reallocates and frees it through the game's own allocator.
-unsafe fn assign_string(string: &mut EscadraString, text: &str) {
-    let copy: CopyStringFn = std::mem::transmute(COPY_STRING);
-    copy(
-        string as *mut EscadraString as usize,
-        text.as_ptr() as *const c_char,
-        text.len(),
-    );
 }
 
 unsafe fn define_part(oid: &CString, node: usize, count: i32) -> usize {
@@ -1021,12 +899,12 @@ unsafe fn rename_to_hull(part: usize) -> Option<String> {
     }
 
     let saved = body.oid.get_string().to_owned();
-    assign_string(&mut body.oid, "ITEM_HULL");
+    body.oid.set_string("ITEM_HULL");
     Some(saved)
 }
 
 unsafe fn restore_oid(part: usize, saved: &str) {
-    assign_string(&mut as_body(part).oid, saved);
+    as_body(part).oid.set_string(saved);
 }
 
 unsafe fn record_name(record: usize) -> Option<String> {
@@ -1052,7 +930,7 @@ unsafe fn write_resource_name(id: u32, name: &str) -> bool {
         return false;
     }
 
-    assign_string(&mut *(record as *mut EscadraString), name);
+    (*(record as *mut EscadraString)).set_string(name);
     true
 }
 
