@@ -890,16 +890,21 @@ unsafe fn begin_click_rename() -> Vec<(usize, String)> {
     let mut current = (*sentinel).next;
     while current != sentinel {
         let payload = (*current).value;
-        if !payload.is_null() {
-            if let Some(oid) = body_oid(payload as usize) {
-                if is_custom_bar(&oid) {
-                    if let Some(save) = rename_to_hull(payload as usize) {
-                        saved.push((payload as usize, save));
-                    }
-                }
-            }
-        }
         current = (*current).next;
+
+        if payload.is_null() {
+            continue;
+        }
+        let body = payload as usize;
+        let Some(oid) = body_oid(body) else {
+            continue;
+        };
+        if !is_custom_bar(&oid) {
+            continue;
+        }
+        if let Some(save) = rename_to_hull(body) {
+            saved.push((body, save));
+        }
     }
 
     saved
