@@ -24,7 +24,7 @@ use patchy::{CallBridge, FlagPolicy, KeepReturn, PatchSession, Result, StackAlig
 
 use crate::{
     config::{PartMenuConfig, PartMenuResource},
-    game::{ALL_PARTS, CURRENT_LOCATION, DEFINE_PART, SHOP_NODE_OFFSET},
+    parts::{ALL_PARTS, CURRENT_LOCATION, DEFINE_PART, SHOP_NODE_OFFSET},
     rng,
 };
 

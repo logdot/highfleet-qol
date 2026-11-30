@@ -10,12 +10,7 @@ use std::{collections::HashMap, ffi::CString};
 
 use patchy::{CallBridge, FlagPolicy, KeepReturn, PatchSession, Result, StackAlignment};
 
-use crate::{
-    config::ShopPart,
-    game::{ALL_PARTS, CURRENT_LOCATION, DEFINE_PART, SHOP_NODE_OFFSET},
-    replay_call::replay_then_call,
-    rng,
-};
+use crate::{config::ShopPart, replay_call::replay_then_call, rng};
 
 /// Stored representation of a custom part with its RNG parameters.
 struct CustomPart {
@@ -35,11 +30,33 @@ struct CustomPart {
 /// The list of custom parts (with config) to inject into weapon shops.
 static mut CUSTOM_PARTS: Vec<CustomPart> = Vec::new();
 
+/// `DefinePart(ALL_PARTS, oid, library, count)`.
+#[cfg(feature = "1_151")]
+pub(crate) const DEFINE_PART: usize = 0x1401fde40;
+/// `DefinePart(ALL_PARTS, oid, library, count)`.
+#[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
+pub(crate) const DEFINE_PART: usize = 0x14021b190;
+
+/// The global `ALL_PARTS` library pointer.
+#[cfg(feature = "1_151")]
+pub(crate) const ALL_PARTS: usize = 0x143942568;
+/// The global `ALL_PARTS` library pointer.
+#[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
+pub(crate) const ALL_PARTS: usize = 0x143a139f0;
+
+/// The city object (`CURRENT_LOCATION`).
+#[cfg(feature = "1_151")]
+pub(crate) const CURRENT_LOCATION: usize = 0x1439220f0;
+/// The city object (`CURRENT_LOCATION`).
+#[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
+pub(crate) const CURRENT_LOCATION: usize = 0x143a11940;
+
+/// `CURRENT_LOCATION + shop node` (the city object is not modeled in `highfleet-rs`).
+pub(crate) const SHOP_NODE_OFFSET: usize = 0x348;
+
 /// The city type offset inside the city object.
 const CITY_TYPE_OFFSET: usize = 0x25c;
 
-// The city object itself lives in [`crate::game::CURRENT_LOCATION`] and its shop node is behind
-// [`crate::game::SHOP_NODE_OFFSET`].
 // We follow `[CURRENT_LOCATION] + SHOP_NODE_OFFSET` if non-null, else fall back to `[CATEGORY_FALLBACK_PTR]`.
 #[cfg(feature = "1_151")]
 const CATEGORY_FALLBACK_PTR: usize = 0x147eed968;

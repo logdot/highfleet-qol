@@ -20,7 +20,6 @@ mod elevation_rules;
 #[cfg(not(feature = "1_151"))]
 mod enemy_laser_warning;
 mod flare_crash;
-mod game;
 mod guns;
 #[cfg(not(feature = "1_151"))]
 mod intro;
