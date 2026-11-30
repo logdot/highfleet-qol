@@ -1,144 +1,185 @@
-//! Reworks the battle **CRAFTS / MUNITION** panel so every aircraft type is listed, not just the
-//! T-7 and LA-29.
+//! Reworks the battle **CRAFTS / MUNITION** panel so every aircraft type is listed, not just the T-7 and LA-29.
 //!
-//! The panel is drawn once per frame inside `combatEvents`: `somethingAircraftDisplay__`
-//! (`0x140278780`) on 1.151 and `Hud_DrawMapSignLabels` (`0x14029b3e0`) on 1.163.
-//! Its aircraft list is not data: the oid of every part is compared against two hardcoded strings
-//! (`"CRAFT_LA29"` and `"CRAFT_T7"`), each feeding its own counter and its own draw block.
-//! A third type - for example a QoL aircraft such as `CRAFT_SB15` - is therefore never counted and
-//! never gets an icon.
+//! The panel is drawn once per frame inside `combatEvents`.
+//! Its aircraft list is not data: the oid of every part is compared against two hardcoded strings (`"CRAFT_LA29"` and `"CRAFT_T7"`), each feeding its own counter and its own draw block.
+//! A third type - for example a QoL aircraft such as `CRAFT_SB15` - is therefore never counted and never gets an icon.
 //!
-//! This module replaces that call with the same drawing driven by a list:
+//! This module replaces that call with the same drawing driven by the `planes` config:
 //!
-//! - a type is shown when its oid is a key of the aircraft table rebuilt from `planes`.
+//! - a type is shown when its oid is a key of the `planes` section, which [`crate::plane::patch_planes`] writes into the game's own table.
 //! - the icon is the `sign_<aircraft name>` animation, tinted with the side colour.
 //! - a missing animation keeps the count and leaves the icon slot empty, so the row never shifts.
-//! - three types fit per row, and a second row moves the captions, the divider and the munitions
-//!   row down by one row pitch.
+//! - three types fit per row, and a second row moves the captions, the divider and the munitions row down by one row pitch.
 //! - counts and munitions are the game's own numbers, read from the same fields its own panel uses.
 //!
 //! The geometry, colours and draw calls are the game's own.
-//! The single addition is that the enemy panel's left edge is pulled left when its widest row would
-//! run past the screen, because both rows grow rightwards and the enemy panel only has 400 units.
+//! The single addition is that the enemy panel's left edge is pulled left when its widest row would run past the screen, because both rows grow rightwards and the enemy panel only has 400 units.
 
-use std::ffi::{c_char, c_void, CString};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::{c_char, c_void, CStr, CString},
+    sync::{Mutex, OnceLock, PoisonError},
+};
 
-use highfleet::general::{EscadraString, Link, SentinelList, TllContainer};
+use highfleet::general::{EscadraString, Link, SentinelList};
 #[cfg(feature = "1_151")]
 use highfleet::v1_151::Body;
 #[cfg(not(feature = "1_151"))]
 use highfleet::v1_163::Body;
-use patchy::{PatchSession, ProcessModule, Result, Trampoline};
+use patchy::{CallBridge, FlagPolicy, KeepReturn, PatchSession, Result, StackAlignment};
 
-use crate::structs::aircraft_logic::AircraftLogic;
-use crate::structs::plane::Plane;
-use crate::structs::sign_sprite::SignSprite;
+use crate::{
+    config::ConfigPlane, structs::aircraft_logic::AircraftLogic, structs::sign_sprite::SignSprite,
+};
 
-/// The `CALL` to the panel inside `combatEvents`, relative to the module base.
-#[cfg(feature = "1_151")]
-const SITE_RVA: usize = 0x277bad;
+/// Steam 1.163 addresses.
 #[cfg(not(feature = "1_151"))]
-const SITE_RVA: usize = 0x29a8f6;
+mod v1_163 {
+    /// The `CALL` to the aircraft panel inside `combatEvents`.
+    pub(super) const PANEL_CALL: usize = 0x14029a8f6;
+    /// The panel function that call reaches, logged when the patch is prepared.
+    pub(super) const PANEL: usize = 0x14029b3e0;
 
-/// The panel function the call reaches, relative to the module base.
-#[cfg(feature = "1_151")]
-const TARGET_RVA: usize = 0x278780;
-#[cfg(not(feature = "1_151"))]
-const TARGET_RVA: usize = 0x29b3e0;
+    /// Draws the parts of both sides that carry the panel's marker flags.
+    pub(super) const BODY_MARKERS: usize = 0x14029ae40;
 
-/// The instruction after the call, where the trampoline resumes.
+    /// Loads an animation by name from the media manager.
+    pub(super) const LOAD_MEDIA: usize = 0x140170230;
+    /// Applies a tint and a draw mode to a loaded animation.
+    pub(super) const SET_SPRITE_FIELDS: usize = 0x140172ae0;
+    /// Draws an animation at its own size.
+    pub(super) const SPRITE_POSITION: usize = 0x1401725c0;
+    /// Draws an animation scaled about its hotspot.
+    pub(super) const SPRITE_RENDER_EX: usize = 0x140172aa0;
+
+    /// Creates one of the panel's fonts.
+    pub(super) const FONT_SETUP: usize = 0x1401a8710;
+    /// Recolours an existing font.
+    pub(super) const FONT_SET_COLOR: usize = 0x14016f120;
+    /// Measures a string in an existing font.
+    pub(super) const MEASURE_STRING: usize = 0x14016e9f0;
+    /// Draws one line of text in an existing font.
+    pub(super) const DRAW_LABEL: usize = 0x14016eb40;
+    /// Draws a screen-space line.
+    pub(super) const DRAW_WORLD_LINE: usize = 0x140248ba0;
+    /// Tests one `Stats.m_category` bit on a part.
+    pub(super) const PART_HAS_CATEGORY: usize = 0x140049470;
+
+    /// The media manager the game passes to its own animation loads.
+    pub(super) const MEDIA_MANAGER: usize = 0x143a119e8;
+    /// The game's frame width in pixels.
+    pub(super) const GRAPHICS_WIDTH: usize = 0x143a158fc;
+
+    /// Player roster header: `SentinelList<Link>` with the side's own parts.
+    pub(super) const PLAYER_ROSTER: usize = 0x147fc73b0;
+    /// Enemy roster header.
+    pub(super) const ENEMY_ROSTER: usize = 0x147fc75a8;
+}
+
+/// Steam 1.151 addresses.
 #[cfg(feature = "1_151")]
-const CONTINUATION_RVA: usize = 0x277bb2;
+mod v1_151 {
+    /// The `CALL` to the aircraft panel inside `combatEvents`.
+    pub(super) const PANEL_CALL: usize = 0x140277bad;
+    /// The panel function that call reaches, logged when the patch is prepared.
+    pub(super) const PANEL: usize = 0x140278780;
+
+    /// Draws the parts of both sides that carry the panel's marker flags.
+    pub(super) const BODY_MARKERS: usize = 0x140278120;
+
+    /// Loads an animation by name from the media manager.
+    pub(super) const LOAD_MEDIA: usize = 0x140164740;
+    /// Applies a tint and a draw mode to a loaded animation.
+    pub(super) const SET_SPRITE_FIELDS: usize = 0x140166ff0;
+    /// Draws an animation at its own size.
+    pub(super) const SPRITE_POSITION: usize = 0x140166ad0;
+    /// Draws an animation scaled about its hotspot.
+    pub(super) const SPRITE_RENDER_EX: usize = 0x140166fb0;
+
+    /// Creates one of the panel's fonts.
+    pub(super) const FONT_SETUP: usize = 0x140198e70;
+    /// Recolours an existing font.
+    pub(super) const FONT_SET_COLOR: usize = 0x140163630;
+    /// Measures a string in an existing font.
+    pub(super) const MEASURE_STRING: usize = 0x140162f00;
+    /// Draws one line of text in an existing font.
+    pub(super) const DRAW_LABEL: usize = 0x140163050;
+    /// Draws a screen-space line.
+    pub(super) const DRAW_WORLD_LINE: usize = 0x1402279a0;
+    /// Tests one `Stats.m_category` bit on a part.
+    pub(super) const PART_HAS_CATEGORY: usize = 0x140047960;
+
+    /// The media manager the game passes to its own animation loads.
+    pub(super) const MEDIA_MANAGER: usize = 0x143921f78;
+    /// The game's frame width in pixels.
+    pub(super) const GRAPHICS_WIDTH: usize = 0x1439443dc;
+
+    /// Player roster header: `SentinelList<Link>` with the side's own parts.
+    pub(super) const PLAYER_ROSTER: usize = 0x147eedd78;
+    /// Enemy roster header.
+    pub(super) const ENEMY_ROSTER: usize = 0x147eedec0;
+}
+
+#[cfg(feature = "1_151")]
+use v1_151 as imp;
 #[cfg(not(feature = "1_151"))]
-const CONTINUATION_RVA: usize = 0x29a8fb;
+use v1_163 as imp;
+
+/// Declares a typed wrapper around one game function at a fixed address.
+macro_rules! game_fn {
+    ($name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)? = $address:expr) => {
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        unsafe fn $name($($arg: $ty),*) $(-> $ret)? {
+            let function: unsafe extern "C" fn($($ty),*) $(-> $ret)? =
+                std::mem::transmute($address);
+            // SAFETY: `$address` is this function's native entry point.
+            unsafe { function($($arg),*) }
+        }
+    };
+}
+
+game_fn!(body_markers() = imp::BODY_MARKERS);
+game_fn!(load_media(media: *const c_void, name: *const c_char) -> *mut SignSprite = imp::LOAD_MEDIA);
+game_fn!(set_sprite_fields(sprite: *mut SignSprite, colour: u32, mode: i32) = imp::SET_SPRITE_FIELDS);
+game_fn!(sprite_position(sprite: *mut SignSprite, x: f32, y: f32) = imp::SPRITE_POSITION);
+game_fn!(sprite_render_ex(
+    sprite: *mut SignSprite,
+    x: f32,
+    y: f32,
+    angle: f32,
+    scale_x: f32,
+    scale_y: f32,
+) = imp::SPRITE_RENDER_EX);
+game_fn!(font_setup(name: *const c_char, scale: f32, arg: i32, colour: u32) -> *mut c_void = imp::FONT_SETUP);
+game_fn!(font_set_colour(font: *mut c_void, colour: u32) = imp::FONT_SET_COLOR);
+game_fn!(measure_string(font: *mut c_void, text: *const u8, arg: i32) -> f32 = imp::MEASURE_STRING);
+game_fn!(draw_label(
+    font: *mut c_void,
+    x: f32,
+    y: f32,
+    arg: u32,
+    text: *const u8,
+    value: *mut f32,
+    extra: *const c_void,
+    offset_x: f32,
+    offset_y: f32,
+) -> i32 = imp::DRAW_LABEL);
+game_fn!(draw_world_line(
+    from: Vec2,
+    to: Vec2,
+    width: f32,
+    colour: u32,
+    blend: u32,
+    mode: u8,
+    arg_5: f32,
+    arg_6: u32,
+    arg_7: f32,
+) = imp::DRAW_WORLD_LINE);
+game_fn!(part_has_category(part: *mut Body, category: u32) -> bool = imp::PART_HAS_CATEGORY);
 
 /// A near `CALL rel32` is five bytes.
 const PANEL_CALL_LEN: usize = 5;
-
-// Game functions this module calls, relative to the module base.
-#[cfg(feature = "1_151")]
-const BODY_MARKERS_RVA: usize = 0x278120;
-#[cfg(not(feature = "1_151"))]
-const BODY_MARKERS_RVA: usize = 0x29ae40;
-
-#[cfg(feature = "1_151")]
-const LOAD_MEDIA_RVA: usize = 0x164740;
-#[cfg(not(feature = "1_151"))]
-const LOAD_MEDIA_RVA: usize = 0x170230;
-
-#[cfg(feature = "1_151")]
-const SET_SPRITE_FIELDS_RVA: usize = 0x166ff0;
-#[cfg(not(feature = "1_151"))]
-const SET_SPRITE_FIELDS_RVA: usize = 0x172ae0;
-
-#[cfg(feature = "1_151")]
-const SPRITE_POSITION_RVA: usize = 0x166ad0;
-#[cfg(not(feature = "1_151"))]
-const SPRITE_POSITION_RVA: usize = 0x1725c0;
-
-#[cfg(feature = "1_151")]
-const SPRITE_RENDER_EX_RVA: usize = 0x166fb0;
-#[cfg(not(feature = "1_151"))]
-const SPRITE_RENDER_EX_RVA: usize = 0x172aa0;
-
-#[cfg(feature = "1_151")]
-const FONT_SETUP_RVA: usize = 0x198e70;
-#[cfg(not(feature = "1_151"))]
-const FONT_SETUP_RVA: usize = 0x1a8710;
-
-#[cfg(feature = "1_151")]
-const FONT_SET_COLOR_RVA: usize = 0x163630;
-#[cfg(not(feature = "1_151"))]
-const FONT_SET_COLOR_RVA: usize = 0x16f120;
-
-#[cfg(feature = "1_151")]
-const MEASURE_STRING_RVA: usize = 0x162f00;
-#[cfg(not(feature = "1_151"))]
-const MEASURE_STRING_RVA: usize = 0x16e9f0;
-
-#[cfg(feature = "1_151")]
-const DRAW_LABEL_RVA: usize = 0x163050;
-#[cfg(not(feature = "1_151"))]
-const DRAW_LABEL_RVA: usize = 0x16eb40;
-
-#[cfg(feature = "1_151")]
-const DRAW_WORLD_LINE_RVA: usize = 0x2279a0;
-#[cfg(not(feature = "1_151"))]
-const DRAW_WORLD_LINE_RVA: usize = 0x248ba0;
-
-#[cfg(feature = "1_151")]
-const PART_HAS_CATEGORY_RVA: usize = 0x47960;
-#[cfg(not(feature = "1_151"))]
-const PART_HAS_CATEGORY_RVA: usize = 0x49470;
-
-// Game globals this module reads, relative to the module base.
-#[cfg(feature = "1_151")]
-const MEDIA_MANAGER_RVA: usize = 0x3921f78;
-#[cfg(not(feature = "1_151"))]
-const MEDIA_MANAGER_RVA: usize = 0x3a119e8;
-
-#[cfg(feature = "1_151")]
-const GRAPHICS_WIDTH_RVA: usize = 0x39443dc;
-#[cfg(not(feature = "1_151"))]
-const GRAPHICS_WIDTH_RVA: usize = 0x3a158fc;
-
-#[cfg(feature = "1_151")]
-const PLANE_TABLE_RVA: usize = 0x3942740;
-#[cfg(not(feature = "1_151"))]
-const PLANE_TABLE_RVA: usize = 0x3a13c50;
-
-/// Player roster header: `SentinelList<Link>` with the side's own parts.
-#[cfg(feature = "1_151")]
-const PLAYER_ROSTER_RVA: usize = 0x7eedd78;
-#[cfg(not(feature = "1_151"))]
-const PLAYER_ROSTER_RVA: usize = 0x7fc73b0;
-
-/// Enemy roster header.
-#[cfg(feature = "1_151")]
-const ENEMY_ROSTER_RVA: usize = 0x7eedec0;
-#[cfg(not(feature = "1_151"))]
-const ENEMY_ROSTER_RVA: usize = 0x7fc75a8;
 
 /// `Body` class code, the same value every serialised body carries.
 const CODE_BODY: u64 = 15;
@@ -181,28 +222,6 @@ const ENEMY_COLOR: u32 = 0xFFA8_FC00;
 const FONT_COUNT: &[u8] = b"pollock_60\0";
 const FONT_CAPTION: &[u8] = b"dinpro_14_reg\0";
 
-type FnBodyMarkers = unsafe extern "C" fn();
-type FnLoadMedia = unsafe extern "C" fn(*const c_void, *const c_char) -> *mut SignSprite;
-type FnSetSpriteFields = unsafe extern "C" fn(*mut SignSprite, u32, i32);
-type FnSpritePosition = unsafe extern "C" fn(*mut SignSprite, f32, f32);
-type FnSpriteRenderEx = unsafe extern "C" fn(*mut SignSprite, f32, f32, f32, f32, f32);
-type FnSetupFont = unsafe extern "C" fn(*const c_char, f32, i32, u32) -> *mut c_void;
-type FnSetFontColor = unsafe extern "C" fn(*mut c_void, u32);
-type FnMeasureString = unsafe extern "C" fn(*mut c_void, *const u8, i32) -> f32;
-type FnDrawLabel = unsafe extern "C" fn(
-    *mut c_void,
-    f32,
-    f32,
-    u32,
-    *const u8,
-    *mut f32,
-    *const c_void,
-    f32,
-    f32,
-) -> i32;
-type FnDrawWorldLine = unsafe extern "C" fn(Vec2, Vec2, f32, u32, u32, u8, f32, u32, f32);
-type FnPartHasCategory = unsafe extern "C" fn(*mut Body, u32) -> bool;
-
 /// A 2D point by value: `Gfx_DrawWorldLine` takes two of them in `RCX` and `RDX`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -217,17 +236,20 @@ impl Vec2 {
     }
 }
 
+/// Reads one counter out of a side's totals.
+type MunitionCounter = fn(&Totals) -> i32;
+
 /// The munition icons in the game's order, with the counter each one shows.
 ///
 /// 1.151 has no gun entry in this panel at all: the game only counts bombs, rockets and K-13.
 #[cfg(feature = "1_151")]
-const MUNITIONS: [(&str, fn(&Totals) -> i32); 3] = [
+const MUNITIONS: [(&str, MunitionCounter); 3] = [
     ("sign_GPB", |totals| totals.bombs),
     ("sign_NAR", |totals| totals.rockets),
     ("sign_AAM", |totals| totals.aam),
 ];
 #[cfg(not(feature = "1_151"))]
-const MUNITIONS: [(&str, fn(&Totals) -> i32); 4] = [
+const MUNITIONS: [(&str, MunitionCounter); 4] = [
     ("sign_GPB", |totals| totals.bombs),
     ("sign_NAR", |totals| totals.rockets),
     ("sign_AAM", |totals| totals.aam),
@@ -239,6 +261,9 @@ const MUNITIONS: [(&str, fn(&Totals) -> i32); 4] = [
 const ALWAYS_SHOW_VANILLA_CRAFTS: bool = cfg!(feature = "1_151");
 /// 1.151 draws all three munition entries unconditionally, while 1.163 skips a zero.
 const HIDE_ZERO_MUNITIONS: bool = cfg!(not(feature = "1_151"));
+
+/// The aircraft types of the `planes` section, installed once before the patch is prepared.
+static AIRCRAFT_TYPES: OnceLock<HashSet<String>> = OnceLock::new();
 
 /// What one side shows in the panel.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -253,139 +278,79 @@ struct Totals {
     gun: i32,
 }
 
-/// Runtime addresses, resolved once when the patch is prepared.
-struct Game {
-    base: usize,
-    body_markers: usize,
-    load_media: usize,
-    set_sprite_fields: usize,
-    sprite_position: usize,
-    sprite_render_ex: usize,
-    font_setup: usize,
-    font_set_color: usize,
-    measure_string: usize,
-    draw_label: usize,
-    draw_world_line: usize,
-    part_has_category: usize,
-}
-
-impl Game {
-    fn new(module: ProcessModule) -> Result<Self> {
-        Ok(Self {
-            base: module.base_address(),
-            body_markers: module.resolve_rva(BODY_MARKERS_RVA)?,
-            load_media: module.resolve_rva(LOAD_MEDIA_RVA)?,
-            set_sprite_fields: module.resolve_rva(SET_SPRITE_FIELDS_RVA)?,
-            sprite_position: module.resolve_rva(SPRITE_POSITION_RVA)?,
-            sprite_render_ex: module.resolve_rva(SPRITE_RENDER_EX_RVA)?,
-            font_setup: module.resolve_rva(FONT_SETUP_RVA)?,
-            font_set_color: module.resolve_rva(FONT_SET_COLOR_RVA)?,
-            measure_string: module.resolve_rva(MEASURE_STRING_RVA)?,
-            draw_label: module.resolve_rva(DRAW_LABEL_RVA)?,
-            draw_world_line: module.resolve_rva(DRAW_WORLD_LINE_RVA)?,
-            part_has_category: module.resolve_rva(PART_HAS_CATEGORY_RVA)?,
-        })
-    }
-
-    /// A game global by its RVA.
-    fn global<T>(&self, rva: usize) -> *mut T {
-        (self.base + rva) as *mut T
-    }
-}
-
-static GAME: OnceLock<Game> = OnceLock::new();
-
 /// Replaces the battle CRAFTS / MUNITION panel so every aircraft in `planes` gets an icon.
 ///
 /// # Safety
 ///
-/// Installs a detour into the running game's `.text`; it must only be called from the mod loader's
-/// `init`, exactly like the other patches in this crate.
-pub unsafe fn patch_plane_icons(session: &mut PatchSession) -> Result {
-    let module = ProcessModule::main()?;
-    let site = module.resolve_rva(SITE_RVA)?;
-    let continuation = module.resolve_rva(CONTINUATION_RVA)?;
-    let panel = module.resolve_rva(TARGET_RVA)?;
+/// Installs a detour into the running game's `.text`; it must only be called from the mod loader's `init`, exactly like the other patches in this crate.
+pub unsafe fn patch_plane_icons(
+    session: &mut PatchSession,
+    planes: &HashMap<EscadraString, ConfigPlane>,
+) -> Result {
+    let types: HashSet<String> = planes
+        .keys()
+        .map(|name| name.get_string().to_owned())
+        .collect();
+    let mut listed: Vec<&str> = types.iter().map(String::as_str).collect();
+    listed.sort_unstable();
+    let listed = if listed.is_empty() {
+        "-".to_owned()
+    } else {
+        listed.join(", ")
+    };
+    log::info!("Plane icons: aircraft types from 'planes': {listed}");
+    let _ = AIRCRAFT_TYPES.set(types);
 
-    let _ = GAME.set(Game::new(module)?);
-    session.detour_trampoline(site, PANEL_CALL_LEN, build_trampoline(continuation))?;
+    // SAFETY: the call site is one whole `CALL rel32` and the callback stays live for the process.
+    unsafe {
+        session.patch_call(
+            imp::PANEL_CALL,
+            PANEL_CALL_LEN,
+            CallBridge {
+                callback: draw_hook as *const (),
+                incoming_stack: StackAlignment::Aligned16,
+                flags: FlagPolicy::Preserve,
+                keep_return: KeepReturn::Neither,
+                before_call: &[],
+                after_call: &[],
+            },
+        )?;
+    }
 
-    log::info!("Prepared plane icons rework (panel {panel:#x})");
+    log::info!("Prepared plane icons rework (panel {:#x})", imp::PANEL);
     Ok(())
 }
 
-fn build_trampoline(continuation: usize) -> Trampoline {
-    let mut trampoline = Trampoline::new();
-    // The replaced instruction is a mid-function call, where the stack is already 16-byte aligned.
-    trampoline.absolute_call(draw_hook as *const ());
-    trampoline.relative_jump(continuation);
-    trampoline
-}
-
 extern "C" fn draw_hook() {
-    let _ = std::panic::catch_unwind(|| unsafe {
-        if let Some(game) = GAME.get() {
-            draw(game);
-        }
-    });
+    let _ = std::panic::catch_unwind(draw);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Aircraft types
 // ---------------------------------------------------------------------------------------------
 
-/// The aircraft oids in the table rebuilt from `planes`.
+/// The live media manager that loads animations by name.
 ///
-/// Cached against the container header: the table is rebuilt once at startup, so the sentinel
-/// pointer and length change exactly when the table does.
-fn registered_crafts(game: &Game) -> Arc<Vec<String>> {
-    static CACHE: Mutex<Option<(usize, usize, Arc<Vec<String>>)>> = Mutex::new(None);
+/// # Safety
+///
+/// The video task must have initialised the manager, which happens before any battle.
+unsafe fn media_manager() -> *const c_void {
+    // SAFETY: the game writes the manager pointer into this global at start-up.
+    unsafe { *(imp::MEDIA_MANAGER as *const *const c_void) }
+}
 
-    // SAFETY: the table is the game's own container, rebuilt by `patch_planes` before any battle.
-    let table = unsafe { &mut *game.global::<TllContainer<EscadraString, Plane>>(PLANE_TABLE_RVA) };
-    let (sentinel, length) = (table.sentinel() as usize, table.len());
-
-    let mut cache = CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((cached_sentinel, cached_length, crafts)) = &*cache {
-        if *cached_sentinel == sentinel && *cached_length == length {
-            return crafts.clone();
-        }
-    }
-
-    let mut crafts: Vec<String> = table
-        .get_map()
-        .keys()
-        .map(|key| key.get_string().to_owned())
-        .collect();
-    crafts.sort();
-    crafts.dedup();
-    let crafts = Arc::new(crafts);
-
-    log::info!(
-        "Plane icons: aircraft table holds {} type(s): {}",
-        crafts.len(),
-        if crafts.is_empty() {
-            "-".to_owned()
-        } else {
-            crafts.join(", ")
-        }
-    );
-    *cache = Some((sentinel, length, crafts.clone()));
-    crafts
+/// The game's frame width in pixels.
+fn graphics_width() -> f32 {
+    // SAFETY: the video task sets this before any battle HUD draw.
+    (unsafe { *(imp::GRAPHICS_WIDTH as *const i32) }) as f32
 }
 
 /// Sums one side's roster, or `None` when that side has no roster at all.
 ///
-/// This is the game's own rule: a part counts when its body carries the `Body` code and its
-/// `Stats.m_category` has the aircraft bit.
-fn scan(game: &Game, roster_rva: usize, registry: &[String]) -> Option<Totals> {
-    let part_has_category: FnPartHasCategory =
-        unsafe { std::mem::transmute(game.part_has_category) };
-
+/// This is the game's own rule: a part counts when its body carries the `Body` code and its `Stats.m_category` has the aircraft bit.
+fn scan(roster_header: usize, types: &HashSet<String>) -> Option<Totals> {
     // SAFETY: the level scripts initialise this roster header before the battle HUD draws.
-    let roster = unsafe { &*game.global::<SentinelList<Link>>(roster_rva) };
+    let roster = unsafe { &*(roster_header as *const SentinelList<Link>) };
     if roster.length == 0 {
         return None;
     }
@@ -398,25 +363,26 @@ fn scan(game: &Game, roster_rva: usize, registry: &[String]) -> Option<Totals> {
     let mut node = unsafe { (*head).next };
     while node != head {
         // SAFETY: every non-sentinel node of this list holds a link to one part.
-        let body = unsafe { (*node).value.target as *mut Body };
-        // SAFETY: `body` is the linked part, or null for an empty entry.
-        let is_aircraft = !body.is_null()
-            && unsafe { (*body).base.base.base.code } == CODE_BODY
-            && unsafe { part_has_category(body, CATEGORY_AIRCRAFT) };
+        let part = unsafe { (*node).value.target as *mut Body };
+        // SAFETY: `part` is the linked body, or null for an empty entry.
+        let is_aircraft = !part.is_null()
+            && unsafe { (*part).base.base.base.code } == CODE_BODY
+            && unsafe { part_has_category(part, CATEGORY_AIRCRAFT) };
         if is_aircraft {
-            let oid = unsafe { (*body).oid.get_string() };
+            let oid = unsafe { (*part).oid.get_string() };
             match counts.iter_mut().find(|(name, _)| name.as_str() == oid) {
                 Some((_, count)) => *count += 1,
                 None => {
-                    if let Some(craft) = registry.iter().find(|craft| craft.as_str() == oid) {
-                        counts.push((craft.to_string(), 1));
+                    if types.contains(oid) {
+                        counts.push((oid.to_owned(), 1));
                     }
                 }
             }
 
             // SAFETY: the body owns its aircraft-logic record while the aircraft exists.
-            let logic = unsafe { (*body).aircraft_logic as *mut AircraftLogic };
+            let logic = unsafe { (*part).aircraft_logic as *mut AircraftLogic };
             if !logic.is_null() {
+                // SAFETY: the record is live for the whole battle.
                 let logic = unsafe { &*logic };
                 totals.bombs += logic.bombs.count;
                 totals.rockets += logic.rockets.count;
@@ -434,9 +400,7 @@ fn scan(game: &Game, roster_rva: usize, registry: &[String]) -> Option<Totals> {
     if ALWAYS_SHOW_VANILLA_CRAFTS {
         // 1.151 draws both vanilla icons unconditionally, so keep them even with zero planes.
         for vanilla in ["CRAFT_T7", "CRAFT_LA29"] {
-            if registry.iter().any(|craft| craft == vanilla)
-                && !totals.crafts.iter().any(|(name, _)| name == vanilla)
-            {
+            if types.contains(vanilla) && !totals.crafts.iter().any(|(name, _)| name == vanilla) {
                 totals.crafts.push((vanilla.to_owned(), 0));
             }
         }
@@ -472,46 +436,45 @@ fn sign_name(oid: &str) -> String {
 // Drawing
 // ---------------------------------------------------------------------------------------------
 
+/// The animation handles loaded so far, keyed by animation name.
+fn sprites() -> &'static Mutex<HashMap<String, usize>> {
+    static SPRITES: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    SPRITES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Loads a sign animation, or returns null when the media manager does not have it.
 ///
 /// Handles are cached by animation name, so a missing icon is reported once instead of every frame.
-fn sprite(game: &Game, name: &CString) -> *mut SignSprite {
-    static SPRITES: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
-
-    let key = name.to_string_lossy().into_owned();
-    let mut cache = SPRITES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_, handle)) = cache.iter().find(|(cached, _)| *cached == key) {
-        return *handle as *mut SignSprite;
+fn sprite(name: &str) -> *mut SignSprite {
+    let mut cache = sprites().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&handle) = cache.get(name) {
+        return handle as *mut SignSprite;
     }
 
-    // SAFETY: the media manager global holds the manager the game passes to this call itself.
-    let media = unsafe { *game.global::<*const c_void>(MEDIA_MANAGER_RVA) };
-    let load: FnLoadMedia = unsafe { std::mem::transmute(game.load_media) };
-    // SAFETY: `name` is NUL-terminated ASCII and `media` is the live manager.
-    let handle = unsafe { load(media, name.as_ptr()) };
+    let handle = match CString::new(name) {
+        // SAFETY: the media manager is live and `requested` is NUL-terminated ASCII.
+        Ok(requested) => unsafe { load_media(media_manager(), requested.as_ptr()) },
+        Err(_) => {
+            log::warn!("Plane icons: '{name}' is not a valid animation name");
+            std::ptr::null_mut()
+        }
+    };
+
     if handle.is_null() {
-        log::warn!("Plane icons: animation '{key}' is missing; its slot is drawn empty");
+        log::warn!("Plane icons: animation '{name}' is missing; its slot is drawn empty");
     } else {
         // SAFETY: a freshly loaded animation is this module's to configure, as it is the game's.
         unsafe { (*handle).blend_state = 0 };
     }
 
-    cache.push((key, handle as usize));
+    cache.insert(name.to_owned(), handle as usize);
     handle
 }
 
 /// How wide the game draws `text` in this font.
-fn measure(game: &Game, font: *mut c_void, text: &CString) -> f32 {
-    let measure: FnMeasureString = unsafe { std::mem::transmute(game.measure_string) };
+fn measure(font: *mut c_void, text: &CStr) -> f32 {
     // SAFETY: the font was created this frame and `text` is NUL-terminated ASCII.
-    let width = unsafe { measure(font, text.as_ptr() as *const u8, 0) };
-    if width > 0.0 {
-        width
-    } else {
-        0.0
-    }
+    unsafe { measure_string(font, text.as_ptr().cast(), 0) }.max(0.0)
 }
 
 /// The scale an icon is drawn at, and its drawn half width.
@@ -530,37 +493,32 @@ fn icon_fit(sprite: *mut SignSprite) -> (f32, f32) {
     (scale, width * scale * 0.5)
 }
 
-fn draw_icon(game: &Game, sprite: *mut SignSprite, scale: f32, colour: u32, x: f32, y: f32) {
+fn draw_icon(sprite: *mut SignSprite, scale: f32, colour: u32, x: f32, y: f32) {
     if sprite.is_null() {
         return;
     }
 
-    let set_fields: FnSetSpriteFields = unsafe { std::mem::transmute(game.set_sprite_fields) };
     // SAFETY: the handle came from the media manager; this is the game's own tint call.
-    unsafe { set_fields(sprite, colour, -1) };
+    unsafe { set_sprite_fields(sprite, colour, -1) };
 
     if (scale - 1.0).abs() < 1e-4 {
-        let position: FnSpritePosition = unsafe { std::mem::transmute(game.sprite_position) };
         // SAFETY: the game's own draw path for a sign sprite.
-        unsafe { position(sprite, x, y) };
+        unsafe { sprite_position(sprite, x, y) };
     } else {
-        let render: FnSpriteRenderEx = unsafe { std::mem::transmute(game.sprite_render_ex) };
         // SAFETY: the same quad, scaled about its cached hotspot.
-        unsafe { render(sprite, x, y, 0.0, scale, scale) };
+        unsafe { sprite_render_ex(sprite, x, y, 0.0, scale, scale) };
     }
 }
 
-fn draw_text(game: &Game, font: *mut c_void, x: f32, y: f32, text: &CString) {
-    let draw: FnDrawLabel = unsafe { std::mem::transmute(game.draw_label) };
-    // SAFETY: the font was created this frame, the text is NUL-terminated ASCII, and the panel's
-    // 2D state is bound - the game's own call at this point of the frame.
+fn draw_text(font: *mut c_void, x: f32, y: f32, text: &CStr) {
+    // SAFETY: the font was created this frame, the text is NUL-terminated ASCII, and the panel's 2D state is bound - the game's own call at this point of the frame.
     unsafe {
-        draw(
+        draw_label(
             font,
             x,
             y,
             0,
-            text.as_ptr() as *const u8,
+            text.as_ptr().cast(),
             std::ptr::null_mut(),
             std::ptr::null(),
             0.0,
@@ -569,57 +527,101 @@ fn draw_text(game: &Game, font: *mut c_void, x: f32, y: f32, text: &CString) {
     }
 }
 
-fn draw_caption(game: &Game, font: *mut c_void, x: f32, y: f32, text: &[u8]) {
-    let draw: FnDrawLabel = unsafe { std::mem::transmute(game.draw_label) };
-    // SAFETY: the literals are NUL-terminated and the font was created this frame.
-    unsafe {
-        draw(
-            font,
-            x,
-            y,
-            0,
-            text.as_ptr(),
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            0.0,
-            0.0,
-        );
-    }
-}
-
-fn draw_divider(game: &Game, colour: u32, x: f32, y: f32, length: f32) {
-    let line: FnDrawWorldLine = unsafe { std::mem::transmute(game.draw_world_line) };
+fn draw_divider(colour: u32, x: f32, y: f32, length: f32) {
     let from = Vec2::new(x, y);
     let to = Vec2::new(x + length, y);
     // SAFETY: the game's own call shape for this primitive: screen space, solid, 5 units wide.
-    unsafe { line(from, to, LINE_WIDTH, colour, 0, 1, 0.0, 1, 1.0) };
+    unsafe { draw_world_line(from, to, LINE_WIDTH, colour, 0, 1, 0.0, 1, 1.0) };
 }
 
-/// Local positions of one row: `(label_x, icon_x)` per entry, starting at 0.
-///
-/// This is the game's advance - the icon clears the count by [`ICON_OFFSET`], then the next label
-/// starts [`ENTRY_ADVANCE`] after the icon - with [`COLUMN_PITCH`] as a floor so very narrow counts
-/// cannot pack two icons into one another.
-fn layout_row(widths: &[f32]) -> Vec<(f32, f32)> {
-    let mut positions = Vec::with_capacity(widths.len());
-    let mut x = 0.0;
+/// One entry of the panel, with its laid-out position.
+struct Entry {
+    text: CString,
+    sprite: *mut SignSprite,
+    scale: f32,
+    half_width: f32,
+    width: f32,
+    label_x: f32,
+    icon_x: f32,
+}
 
-    for width in widths {
-        let icon_x = x + width + ICON_OFFSET;
-        positions.push((x, icon_x));
-        x = (icon_x + ENTRY_ADVANCE).max(x + COLUMN_PITCH);
+/// Resolves one count and its icon before anything is drawn.
+fn entry(count_font: *mut c_void, value: i32, sprite: *mut SignSprite) -> Entry {
+    let text = CString::new(value.to_string()).expect("a decimal count has no interior NUL");
+    let width = measure(count_font, &text);
+    let (scale, half_width) = icon_fit(sprite);
+
+    Entry {
+        text,
+        sprite,
+        scale,
+        half_width,
+        width,
+        label_x: 0.0,
+        icon_x: 0.0,
+    }
+}
+
+/// Where one entry sits in a row and where the next one starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placement {
+    label_x: f32,
+    icon_x: f32,
+    next_x: f32,
+}
+
+/// The game's own advance: the icon clears the count by [`ICON_OFFSET`], and the next label starts [`ENTRY_ADVANCE`] after the icon.
+/// [`COLUMN_PITCH`] is a floor, so very narrow counts cannot pack two icons into one another.
+fn placement(x: f32, width: f32) -> Placement {
+    let icon_x = x + width + ICON_OFFSET;
+
+    Placement {
+        label_x: x,
+        icon_x,
+        next_x: (icon_x + ENTRY_ADVANCE).max(x + COLUMN_PITCH),
+    }
+}
+
+/// Splits entries into rows of at most `columns` entries.
+fn rows(entries: Vec<Entry>, columns: usize) -> Vec<Vec<Entry>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::with_capacity(columns);
+
+    for entry in entries {
+        row.push(entry);
+        if row.len() == columns {
+            rows.push(std::mem::take(&mut row));
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
     }
 
-    positions
+    rows
 }
 
-/// Right edge of a laid-out row, in the same local units.
-fn row_extent(positions: &[(f32, f32)], halves: &[f32]) -> f32 {
-    positions
-        .iter()
-        .zip(halves)
-        .map(|((_, icon_x), half)| icon_x + half)
+/// Positions every entry of every row and returns the widest right edge.
+fn lay_out(rows: &mut [Vec<Entry>]) -> f32 {
+    rows.iter_mut()
+        .map(|row| lay_out_row(row))
         .fold(0.0, f32::max)
+}
+
+/// Positions one row and returns its right edge, divider padding included.
+fn lay_out_row(row: &mut [Entry]) -> f32 {
+    let mut x = 0.0;
+
+    for entry in row.iter_mut() {
+        let placed = placement(x, entry.width);
+        entry.label_x = placed.label_x;
+        entry.icon_x = placed.icon_x;
+        x = placed.next_x;
+    }
+
+    row.iter()
+        .map(|entry| entry.icon_x + entry.half_width)
+        .fold(0.0, f32::max)
+        + DIVIDER_PAD
 }
 
 /// A side's left edge: its anchor, pulled left when the content would leave the screen.
@@ -627,67 +629,7 @@ fn panel_x0(anchor: f32, max_right: f32, content_width: f32) -> f32 {
     (max_right - content_width).min(anchor)
 }
 
-/// One entry of a row, resolved before anything is drawn.
-struct Entry {
-    sprite: *mut SignSprite,
-    scale: f32,
-    half_width: f32,
-    text: CString,
-    width: f32,
-}
-
-fn entry(
-    game: &Game,
-    count_font: *mut c_void,
-    value: i32,
-    sprite: *mut SignSprite,
-) -> Option<Entry> {
-    let (scale, half_width) = icon_fit(sprite);
-    let text = CString::new(value.to_string()).ok()?;
-    let width = measure(game, count_font, &text);
-
-    Some(Entry {
-        sprite,
-        scale,
-        half_width,
-        text,
-        width,
-    })
-}
-
-/// Lays out one group of entries and reports the widest row edge.
-fn place_rows(
-    game: &Game,
-    count_font: *mut c_void,
-    values: &[i32],
-    sprites: &[*mut SignSprite],
-    columns: usize,
-) -> (Vec<Vec<Entry>>, Vec<Vec<(f32, f32)>>, f32) {
-    let mut rows: Vec<Vec<Entry>> = Vec::new();
-    let mut positions: Vec<Vec<(f32, f32)>> = Vec::new();
-    let mut extent = 0.0f32;
-
-    for (values, sprites) in values.chunks(columns).zip(sprites.chunks(columns)) {
-        let row: Vec<Entry> = values
-            .iter()
-            .zip(sprites)
-            .filter_map(|(value, sprite)| entry(game, count_font, *value, *sprite))
-            .collect();
-
-        let widths: Vec<f32> = row.iter().map(|item| item.width).collect();
-        let halves: Vec<f32> = row.iter().map(|item| item.half_width).collect();
-        let row_positions = layout_row(&widths);
-        extent = extent.max(row_extent(&row_positions, &halves) + DIVIDER_PAD);
-
-        rows.push(row);
-        positions.push(row_positions);
-    }
-
-    (rows, positions, extent)
-}
-
 fn draw_side(
-    game: &Game,
     anchor: f32,
     max_right: f32,
     colour: u32,
@@ -695,11 +637,10 @@ fn draw_side(
     caption_font: *mut c_void,
     totals: &Totals,
 ) {
-    let set_colour: FnSetFontColor = unsafe { std::mem::transmute(game.font_set_color) };
     // SAFETY: both fonts were created this frame; the game recolours them the same way.
     unsafe {
-        set_colour(count_font, colour);
-        set_colour(caption_font, colour);
+        font_set_colour(count_font, colour);
+        font_set_colour(caption_font, colour);
     }
 
     let visible = COLUMNS * MAX_ROWS;
@@ -707,133 +648,93 @@ fn draw_side(
         static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             log::warn!(
-                "Plane icons: {} aircraft types are present but only {visible} fit ({COLUMNS} x \
-                 {MAX_ROWS}); the rest are hidden",
+                "Plane icons: {} aircraft types are present but only {visible} fit ({COLUMNS} x {MAX_ROWS}); the rest are hidden",
                 totals.crafts.len()
             );
         }
     }
 
-    // Resolve the ids and counts first: the panel's left edge depends on the widest row.
-    let mut craft_values: Vec<i32> = Vec::new();
-    let mut craft_sprites: Vec<*mut SignSprite> = Vec::new();
-    for (oid, count) in totals.crafts.iter().take(visible) {
-        let Ok(name) = CString::new(sign_name(oid)) else {
-            continue;
-        };
-        craft_values.push(*count as i32);
-        craft_sprites.push(sprite(game, &name));
-    }
+    let craft_entries = totals
+        .crafts
+        .iter()
+        .take(visible)
+        .map(|(oid, count)| entry(count_font, *count as i32, sprite(&sign_name(oid))))
+        .collect();
+    let mut craft_rows = rows(craft_entries, COLUMNS);
+    let craft_extent = lay_out(&mut craft_rows);
 
-    let mut munition_values: Vec<i32> = Vec::new();
-    let mut munition_sprites: Vec<*mut SignSprite> = Vec::new();
-    for (name, value) in MUNITIONS {
-        let count = value(totals);
-        if count == 0 && HIDE_ZERO_MUNITIONS {
-            continue;
-        }
-        let Ok(name) = CString::new(name) else {
-            continue;
-        };
-        munition_values.push(count);
-        munition_sprites.push(sprite(game, &name));
-    }
-
-    let (craft_rows, craft_positions, craft_extent) =
-        place_rows(game, count_font, &craft_values, &craft_sprites, COLUMNS);
-    let (munition_rows, munition_positions, munition_extent) = place_rows(
-        game,
-        count_font,
-        &munition_values,
-        &munition_sprites,
-        MUNITIONS.len(),
-    );
+    let munition_entries = MUNITIONS
+        .iter()
+        .filter_map(|(name, value)| {
+            let count = value(totals);
+            (count != 0 || !HIDE_ZERO_MUNITIONS).then(|| entry(count_font, count, sprite(name)))
+        })
+        .collect();
+    let mut munition_rows = rows(munition_entries, MUNITIONS.len());
+    let munition_extent = lay_out(&mut munition_rows);
 
     let content_width = LINE_LENGTH.max(craft_extent).max(munition_extent);
     let x0 = panel_x0(anchor, max_right, content_width);
-    let rows_used = craft_rows.len().max(1);
-    let shift = (rows_used - 1) as f32 * ROW_PITCH;
+    let shift = craft_rows.len().saturating_sub(1) as f32 * ROW_PITCH;
 
     // Aircraft rows.
-    for (row_index, (row, positions)) in craft_rows.iter().zip(&craft_positions).enumerate() {
+    for (row_index, row) in craft_rows.iter().enumerate() {
         let label_y = LABEL_Y + row_index as f32 * ROW_PITCH;
         let icon_y = ICON_Y + row_index as f32 * ROW_PITCH;
 
-        for (item, (label_x, icon_x)) in row.iter().zip(positions) {
-            draw_text(game, count_font, x0 + label_x, label_y, &item.text);
-            draw_icon(game, item.sprite, item.scale, colour, x0 + icon_x, icon_y);
+        for item in row {
+            draw_text(count_font, x0 + item.label_x, label_y, &item.text);
+            draw_icon(item.sprite, item.scale, colour, x0 + item.icon_x, icon_y);
         }
     }
 
-    draw_caption(
-        game,
-        caption_font,
-        x0,
-        CRAFTS_CAPTION_Y + shift,
-        b"CRAFTS\0",
-    );
-    draw_divider(game, colour, x0, LINE_Y + shift, content_width);
-    draw_caption(
-        game,
-        caption_font,
-        x0,
-        MUNITION_CAPTION_Y + shift,
-        b"MUNITION\0",
-    );
+    draw_text(caption_font, x0, CRAFTS_CAPTION_Y + shift, c"CRAFTS");
+    draw_divider(colour, x0, LINE_Y + shift, content_width);
+    draw_text(caption_font, x0, MUNITION_CAPTION_Y + shift, c"MUNITION");
 
     // Munitions row: a single row, laid out from the same left edge.
-    if let (Some(row), Some(positions)) = (munition_rows.first(), munition_positions.first()) {
-        for (item, (label_x, icon_x)) in row.iter().zip(positions) {
-            draw_text(
-                game,
-                count_font,
-                x0 + label_x,
-                MUNITION_LABEL_Y + shift,
-                &item.text,
-            );
-            draw_icon(
-                game,
-                item.sprite,
-                item.scale,
-                colour,
-                x0 + icon_x,
-                MUNITION_ICON_Y + shift,
-            );
-        }
+    for item in munition_rows.iter().flatten() {
+        draw_text(
+            count_font,
+            x0 + item.label_x,
+            MUNITION_LABEL_Y + shift,
+            &item.text,
+        );
+        draw_icon(
+            item.sprite,
+            item.scale,
+            colour,
+            x0 + item.icon_x,
+            MUNITION_ICON_Y + shift,
+        );
     }
 }
 
 /// The whole panel: body markers first, as the game does, then both sides.
-///
-/// # Safety
-///
-/// Runs inside the game's battle HUD pass, from the trampoline that replaced the panel call, with
-/// the frame's 2D state already bound.
-unsafe fn draw(game: &Game) {
-    let body_markers: FnBodyMarkers = unsafe { std::mem::transmute(game.body_markers) };
+fn draw() {
     // SAFETY: the game calls this as the first statement of the function this hook replaces.
     unsafe { body_markers() };
 
-    let registry = registered_crafts(game);
-    let player = scan(game, PLAYER_ROSTER_RVA, &registry);
-    let enemy = scan(game, ENEMY_ROSTER_RVA, &registry);
+    let Some(types) = AIRCRAFT_TYPES.get() else {
+        return;
+    };
+
+    let player = scan(imp::PLAYER_ROSTER, types);
+    let enemy = scan(imp::ENEMY_ROSTER, types);
     if player.is_none() && enemy.is_none() {
         // Neither side has a battle roster: the game draws nothing either.
         return;
     }
 
-    let setup: FnSetupFont = unsafe { std::mem::transmute(game.font_setup) };
     // SAFETY: the game's own font creation, with the same names and scale.
-    let count_font = unsafe { setup(FONT_COUNT.as_ptr() as *const c_char, 1.0, 0, ENEMY_COLOR) };
-    let caption_font =
-        unsafe { setup(FONT_CAPTION.as_ptr() as *const c_char, 1.0, 0, ENEMY_COLOR) };
+    let count_font = unsafe { font_setup(FONT_COUNT.as_ptr().cast(), 1.0, 0, ENEMY_COLOR) };
+    // SAFETY: as above, with the caption's own font.
+    let caption_font = unsafe { font_setup(FONT_CAPTION.as_ptr().cast(), 1.0, 0, ENEMY_COLOR) };
 
-    // SAFETY: the video task sets this before any battle HUD draw.
-    let width = unsafe { *game.global::<i32>(GRAPHICS_WIDTH_RVA) } as f32;
+    let width = graphics_width();
 
     if let Some(player) = &player {
         draw_side(
-            game,
             PLAYER_X,
             width - EDGE_INSET,
             PLAYER_COLOR,
@@ -844,7 +745,6 @@ unsafe fn draw(game: &Game) {
     }
     if let Some(enemy) = &enemy {
         draw_side(
-            game,
             width - ENEMY_INSET,
             width - EDGE_INSET,
             ENEMY_COLOR,
@@ -859,49 +759,61 @@ unsafe fn draw(game: &Game) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_patch_site_is_the_panel_call() {
-        assert_eq!(SITE_RVA + PANEL_CALL_LEN, CONTINUATION_RVA);
-        assert_eq!(TARGET_RVA > CONTINUATION_RVA, true);
+    /// An entry without a game behind it, for the layout tests only.
+    fn test_entry(width: f32, half_width: f32) -> Entry {
+        Entry {
+            text: CString::default(),
+            sprite: std::ptr::null_mut(),
+            scale: 1.0,
+            half_width,
+            width,
+            label_x: 0.0,
+            icon_x: 0.0,
+        }
     }
 
     #[test]
-    fn the_trampoline_calls_the_hook_and_resumes_after_the_call() {
-        const BASE: usize = 0x180000000;
-        let continuation = BASE + CONTINUATION_RVA;
-        let code = build_trampoline(continuation).build(BASE).unwrap();
+    fn a_row_follows_the_game_advance() {
+        let mut row = vec![
+            test_entry(21.0, 29.0),
+            test_entry(21.0, 29.0),
+            test_entry(21.0, 29.0),
+        ];
+        lay_out_row(&mut row);
 
-        assert_eq!(&code[..2], &[0xff, 0x15], "CALL [RIP+2]");
-        let hook = (draw_hook as *const () as usize).to_le_bytes();
-        assert!(code.windows(8).any(|window| window == hook), "hook address");
-        // A mid-function call site is already 16-byte aligned: no stack adjustment may be inserted.
-        assert!(!code
-            .windows(4)
-            .any(|window| window == [0x48, 0x83, 0xec, 0x08]));
-
-        let jump_at = code.len() - 5;
-        assert_eq!(code[jump_at], 0xe9);
-        let displacement = i32::from_le_bytes(code[jump_at + 1..].try_into().unwrap());
-        let next = (BASE + jump_at + 5) as isize;
-        assert_eq!(next + displacement as isize, continuation as isize);
+        assert_eq!(row[0].label_x, 0.0);
+        assert_eq!(row[0].icon_x, 56.0);
+        assert_eq!(row[1].label_x, 106.0);
+        assert_eq!(row[1].icon_x, 162.0);
+        assert_eq!(row[2].label_x, 212.0);
+        assert_eq!(row[2].icon_x, 268.0);
     }
 
     #[test]
-    fn a_row_follows_the_game_advance_then_keeps_the_pitch_floor() {
-        let positions = layout_row(&[21.0, 21.0, 21.0]);
-        assert_eq!(positions[0], (0.0, 56.0));
-        assert_eq!(positions[1], (106.0, 162.0));
-        assert_eq!(positions[2], (212.0, 268.0));
-
-        // Zero-width counts would put the next label at +50; the floor holds it at +85.
-        assert_eq!(layout_row(&[0.0, 0.0])[1].0, COLUMN_PITCH);
+    fn a_narrow_count_keeps_the_column_pitch() {
+        // A zero-width count would put the next label at +50; the floor holds it at +85.
+        assert_eq!(placement(0.0, 0.0).next_x, COLUMN_PITCH);
+        assert_eq!(placement(0.0, 21.0).next_x, 106.0);
     }
 
     #[test]
     fn the_row_extent_is_the_last_icon_edge() {
-        let positions = layout_row(&[21.0, 21.0]);
-        assert_eq!(row_extent(&positions, &[29.0, 29.0]), 191.0);
-        assert_eq!(row_extent(&positions, &[29.0, 24.0]), 186.0);
+        let mut row = vec![test_entry(21.0, 29.0), test_entry(21.0, 29.0)];
+        assert_eq!(lay_out_row(&mut row), 199.0);
+
+        let mut narrow_icons = vec![test_entry(21.0, 29.0), test_entry(21.0, 24.0)];
+        assert_eq!(lay_out_row(&mut narrow_icons), 194.0);
+    }
+
+    #[test]
+    fn rows_break_after_the_column_count() {
+        let entries = (0..4).map(|_| test_entry(21.0, 29.0)).collect::<Vec<_>>();
+        let laid_out = rows(entries, COLUMNS);
+
+        assert_eq!(laid_out.len(), 2);
+        assert_eq!(laid_out[0].len(), COLUMNS);
+        assert_eq!(laid_out[1].len(), 1);
+        assert!(rows(Vec::new(), COLUMNS).is_empty());
     }
 
     #[test]

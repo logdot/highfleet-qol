@@ -31,7 +31,6 @@ This is what the file looks like by default:
 
 ```json
 {
-  "enable_plane_icons_rework": true,
   "enable_anti_wobble": false,
   "enable_unblocked_guns": false,
   "enable_reduced_shake": false,
@@ -51,26 +50,26 @@ This is what the file looks like by default:
     0.7,
     0.5,
     0.3
-  ]
+  ],
+  "enable_plane_icons_rework": true
 }
 ```
 
 The list of toggles is:
-1. Plane Icons Rework: Shows every aircraft type listed in `planes` in the battle aircraft panel, not just the T-7 and LA-29. Each type needs an animation named `sign_<aircraft name>`; a type without one still shows its count, with an empty slot for the icon. See [Aircraft icons](#aircraft-icons). Enabled by default, Steam 1.151 and 1.163.
-2. Anti Wobble: Custom GUI elements in the battle screen will no longer shake.
-3. Unblocked Guns: Hull and other components no longer block weapons. Only does anything in 1.151 since this is the default behaviour in 1.163.
-4. Reduced Shake: Greatly reduces the amount of screen shake in the battle screen, e.g. when firing weapons or using thrusters.
-5. Flare Crash Fix: Prevents the 1.163 missile-fuze crash when a flare's linked object is no longer available. Enabled by default and not required on 1.151.
-6. Arcade Zoom: Unlocks zooming in and out in the battle screen.
+1. Anti Wobble: Custom GUI elements in the battle screen will no longer shake.
+2. Unblocked Guns: Hull and other components no longer block weapons. Only does anything in 1.151 since this is the default behaviour in 1.163.
+3. Reduced Shake: Greatly reduces the amount of screen shake in the battle screen, e.g. when firing weapons or using thrusters.
+4. Flare Crash Fix: Prevents the 1.163 missile-fuze crash when a flare's linked object is no longer available. Enabled by default and not required on 1.151.
+5. Arcade Zoom: Unlocks zooming in and out in the battle screen.
      * Max Zoom: The maximum zoom level.
      * Min Zoom: The minimum zoom level (must be at least 0). This will be the default zoom when entering a battle.
      * Zoom levels: List of each zoom value. You can define as many zoom levels as you want. The first value is zoom level 0.
-7. Elevation Rules (Steam 1.163 only): Set `"elevation_rules": "classic"` to restore the 1.151 rules.
+6. Elevation Rules (Steam 1.163 only): Set `"elevation_rules": "classic"` to restore the 1.151 rules.
    These cover free-standing parts, engines and the wider KAZ intercept cone.
    For the full 1.151 KAZ, also edit `MDL_KAZ` in `OL.seria`.
    Set `m_mdl_sectors_type=3`, `m_mdl_sectors_threshold=0.5` and `m_mdl_sectors_shift=1`.
    The default `"vanilla"` and `"modern"` leave the 1.163 rules unchanged.
-8. Intro: On Steam 1.163, set `"enable_intro": true` in `qol.json` to restore the native startup logos.
+7. Intro: On Steam 1.163, set `"enable_intro": true` in `qol.json` to restore the native startup logos.
    After the first second, a fresh key press or mouse click skips them.
    Remove the standalone hf_intro DLL before enabling this option.
 8. Pre-Fire Warnings (Steam 1.163 only): Set `"enemy_laser_warning": false` to hide gun pre-fire warning lines for both sides, including friendly and allied ships.
@@ -81,6 +80,10 @@ The list of toggles is:
    Compatible with `hf_wish_tilt`; set `"enable_antitilt_fps_fix": false` if another mod should apply the scaling instead.
 10. Part Menus (Steam 1.163 only): Add entries to `part_menus` to create shop bars with their own parts, stock and resource.
    See [Part menus](#part-menus).
+11. Plane Icons Rework: Shows every aircraft type listed in `planes` in the battle aircraft panel, not just the T-7 and LA-29.
+    Each type needs an animation named `sign_<aircraft name>`; a type without one still shows its count, with an empty slot for the icon.
+    See [Aircraft icons](#aircraft-icons).
+    Enabled by default, Steam 1.151 and 1.163.
 
 ## Refuel rate and speed curve (1.163 only)
 

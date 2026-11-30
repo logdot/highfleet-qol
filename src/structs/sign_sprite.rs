@@ -19,17 +19,5 @@ const _: () = {
     assert!(std::mem::offset_of!(SignSprite, blend_state) == 0x168);
     assert!(std::mem::offset_of!(SignSprite, extent_x) == 0x188);
     assert!(std::mem::offset_of!(SignSprite, extent_y) == 0x18c);
+    assert!(std::mem::size_of::<SignSprite>() == 0x190);
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_layout() {
-        assert_eq!(std::mem::offset_of!(SignSprite, blend_state), 0x168);
-        assert_eq!(std::mem::offset_of!(SignSprite, extent_x), 0x188);
-        assert_eq!(std::mem::offset_of!(SignSprite, extent_y), 0x18c);
-        assert_eq!(std::mem::size_of::<SignSprite>(), 0x190);
-    }
-}
