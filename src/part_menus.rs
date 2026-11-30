@@ -24,6 +24,7 @@ use patchy::{CallBridge, FlagPolicy, KeepReturn, PatchSession, Result, StackAlig
 
 use crate::{
     config::{PartMenuConfig, PartMenuResource},
+    game::{ALL_PARTS, CURRENT_LOCATION, DEFINE_PART, SHOP_NODE_OFFSET},
     rng,
 };
 
@@ -35,10 +36,6 @@ mod addresses {
     pub const NODE_CONSTRUCTOR: usize = 0x14027f200;
     /// `CopyString(dest, src, len)`.
     pub const COPY_STRING: usize = 0x1400056e0;
-    /// `DefinePart(ALL_PARTS, oid, library, count)`.
-    pub const DEFINE_PART: usize = 0x14021b190;
-    /// The global `ALL_PARTS` library pointer.
-    pub const ALL_PARTS: usize = 0x143a139f0;
     /// `BottomMenu_(hovered element, hovered body)`.
     pub const BOTTOM_MENU: usize = 0x14020d820;
     /// `ClickFunc(context, gui, button, value)`.
@@ -54,8 +51,6 @@ mod addresses {
 
     /// `PARTS_CONSTRUCTOR_SERIA` (the constructor row's library).
     pub const CONSTRUCTOR_LIBRARY: usize = 0x1403ef4f8;
-    /// `CURRENT_LOCATION` (the city object).
-    pub const CURRENT_LOCATION: usize = 0x143a11940;
     /// `PLAYER_ESCADRA_`; its `+0x520` node is the player's part inventory.
     pub const PLAYER_ESCADRA: usize = 0x143a13eb0;
     /// `LOAD_CONSTRUCTOR_OR_EDITOR` (non-zero while the editor is open).
@@ -76,8 +71,6 @@ mod addresses {
 #[cfg(not(feature = "1_151"))]
 use addresses::*;
 
-/// `CURRENT_LOCATION + shop node` (the city object is not modeled in `highfleet-rs`).
-const SHOP_NODE_OFFSET: usize = 0x348;
 /// `PLAYER_ESCADRA + part inventory node`.
 const PLAYER_INVENTORY_OFFSET: usize = 0x520;
 
@@ -153,7 +146,7 @@ type ClickFn = unsafe extern "C" fn(usize, usize, u32, f32);
 type InitStatsCopyFn = unsafe extern "C" fn(usize, usize) -> usize;
 type FreeFn = unsafe extern "C" fn(*mut std::ffi::c_void);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Resource {
     Vanilla(u32),
     Custom(u32),
@@ -163,8 +156,8 @@ enum Resource {
 struct RuntimePart {
     oid: String,
     cstr: CString,
-    /// `None` means the part costs one resource unit.
-    cost: Option<NonZeroU32>,
+    /// Resource units one copy costs.
+    cost: NonZeroU32,
 }
 
 struct RuntimeRule {
@@ -296,13 +289,14 @@ fn build_runtime(configs: &[PartMenuConfig]) -> Vec<RuntimeMenu> {
     let mut used_bars = HashSet::new();
     let mut next_custom = FIRST_CUSTOM_RESOURCE;
     // Reserve explicit custom ids first so automatic allocation does not take them.
-    let mut used_ids: HashSet<u32> = configs
+    let mut taken_ids: HashSet<u32> = configs
         .iter()
         .filter_map(|config| match config.resource {
             Some(PartMenuResource::CustomId(id)) => Some(id),
             _ => None,
         })
         .collect();
+    let mut claimed_ids: HashSet<u32> = HashSet::new();
 
     for (index, config) in configs.iter().enumerate() {
         let bar = config.bar.trim();
@@ -347,7 +341,7 @@ fn build_runtime(configs: &[PartMenuConfig]) -> Vec<RuntimeMenu> {
             parts.push(RuntimePart {
                 oid: oid.to_string(),
                 cstr,
-                cost,
+                cost: cost.unwrap_or_else(default_part_cost),
             });
         }
 
@@ -359,13 +353,23 @@ fn build_runtime(configs: &[PartMenuConfig]) -> Vec<RuntimeMenu> {
             continue;
         }
 
-        let resource = match resolve_resource(config.resource, &mut next_custom, &mut used_ids) {
+        let resource = match resolve_resource(config.resource, &mut next_custom, &mut taken_ids) {
             Ok(value) => value,
             Err(message) => {
                 log::error!("Part menus: \"{bar}\": {message}, skipping the menu");
                 continue;
             }
         };
+
+        // An explicit id that two menus name would leave the second one unusable at shop time.
+        if let Resource::Custom(id) = resource {
+            if !claimed_ids.insert(id) {
+                log::error!(
+                    "Part menus: custom resource id {id} is used by more than one menu, skipping \"{bar}\""
+                );
+                continue;
+            }
+        }
 
         let mut rules = Vec::new();
         for rule in &config.rules {
@@ -407,14 +411,19 @@ fn build_runtime(configs: &[PartMenuConfig]) -> Vec<RuntimeMenu> {
     menus
 }
 
+/// The resource cost of a part that does not set one.
+fn default_part_cost() -> NonZeroU32 {
+    NonZeroU32::new(1).expect("1 is nonzero")
+}
+
 fn resolve_resource(
     choice: Option<PartMenuResource>,
     next_custom: &mut u32,
-    used_ids: &mut HashSet<u32>,
+    taken_ids: &mut HashSet<u32>,
 ) -> std::result::Result<Resource, String> {
     match choice {
         None | Some(PartMenuResource::Custom) => {
-            allocate_custom(next_custom, used_ids).map(Resource::Custom)
+            allocate_custom(next_custom, taken_ids).map(Resource::Custom)
         }
         Some(PartMenuResource::None) => Ok(Resource::None),
         Some(PartMenuResource::Vanilla(id)) => Ok(Resource::Vanilla(id)),
@@ -424,11 +433,11 @@ fn resolve_resource(
 
 fn allocate_custom(
     next_custom: &mut u32,
-    used_ids: &mut HashSet<u32>,
+    taken_ids: &mut HashSet<u32>,
 ) -> std::result::Result<u32, String> {
     let mut id = (*next_custom).max(FIRST_CUSTOM_RESOURCE);
     while id <= LAST_CUSTOM_RESOURCE {
-        if used_ids.insert(id) {
+        if taken_ids.insert(id) {
             *next_custom = id + 1;
             return Ok(id);
         }
@@ -517,14 +526,6 @@ unsafe fn ensure_built(index: usize) -> bool {
         (menu.bar.clone(), menu.resource, menu.parts.len())
     };
 
-    // Name the resource before anything is allocated: a taken id must not leave a node behind.
-    if let Resource::Custom(id) = resource {
-        if !write_resource_name(id, &bar) {
-            menus()[index].node = MenuNode::Unusable;
-            return false;
-        }
-    }
-
     // A menu whose parts are all unknown would only add an empty bar to the shop.
     if !has_known_part(index) {
         log::error!(
@@ -532,6 +533,14 @@ unsafe fn ensure_built(index: usize) -> bool {
         );
         menus()[index].node = MenuNode::Unusable;
         return false;
+    }
+
+    // Name the resource before anything is allocated: a taken id must not leave a node behind.
+    if let Resource::Custom(id) = resource {
+        if !write_resource_name(id, &bar) {
+            menus()[index].node = MenuNode::Unusable;
+            return false;
+        }
     }
 
     let node = create_node("PART_MENU");
@@ -549,10 +558,10 @@ unsafe fn ensure_built(index: usize) -> bool {
     let count = if unlimited { UNLIMITED_COUNT } else { 1 };
     let mut added = 0;
     for part_index in 0..parts_len {
-        let (cstr, oid, configured_cost) = {
+        let (cstr, oid, cost) = {
             let menu = &menus()[index];
             let part = &menu.parts[part_index];
-            (part.cstr.clone(), part.oid.clone(), part.cost)
+            (part.cstr.clone(), part.oid.clone(), part.cost.get())
         };
         let clone = define_part(&cstr, node, count);
         if clone == 0 {
@@ -562,8 +571,6 @@ unsafe fn ensure_built(index: usize) -> bool {
         let clone_body = as_body(clone);
         clone_body.count = count;
         clone_body.is_blueprint = 0;
-        let cost = configured_cost.map(NonZeroU32::get).unwrap_or(1);
-        menus()[index].parts[part_index].cost = NonZeroU32::new(cost);
         let resource_id = match resource {
             Resource::None => None,
             Resource::Vanilla(id) | Resource::Custom(id) => Some(id),
@@ -1090,5 +1097,81 @@ unsafe fn mark_prototype_loot(oid: &str) {
             }
         }
         None => log::warn!("Part menus: bar prototype \"{oid}\" was not found in ALL_PARTS"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::PartMenuPart;
+
+    fn menu(bar: &str, resource: Option<PartMenuResource>, parts: &[&str]) -> PartMenuConfig {
+        PartMenuConfig {
+            bar: bar.to_string(),
+            parts: parts
+                .iter()
+                .map(|oid| PartMenuPart::Name((*oid).to_string()))
+                .collect(),
+            resource,
+            rules: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn vanilla_bar_oids_are_rejected() {
+        let configs = [
+            menu("ITEM_HULL", None, &["MDL_ARMOR1X1_01"]),
+            menu("item_armor", None, &["MDL_ARMOR1X1_01"]),
+        ];
+
+        assert!(build_runtime(&configs).is_empty());
+    }
+
+    #[test]
+    fn duplicate_explicit_resource_ids_keep_the_first_menu() {
+        let configs = [
+            menu("ITEM_PAPERS", Some(PartMenuResource::CustomId(65)), &["A"]),
+            menu("ITEM_PARTS", Some(PartMenuResource::CustomId(65)), &["B"]),
+        ];
+        let runtime = build_runtime(&configs);
+
+        assert_eq!(runtime.len(), 1);
+        assert_eq!(runtime[0].bar, "ITEM_PAPERS");
+        assert_eq!(runtime[0].resource, Resource::Custom(65));
+    }
+
+    #[test]
+    fn automatic_resource_ids_skip_the_explicit_ones() {
+        let configs = [
+            menu("ITEM_PAPERS", Some(PartMenuResource::CustomId(61)), &["A"]),
+            menu("ITEM_PARTS", None, &["B"]),
+        ];
+        let runtime = build_runtime(&configs);
+
+        assert_eq!(runtime.len(), 2);
+        assert_eq!(runtime[0].resource, Resource::Custom(61));
+        assert_eq!(runtime[1].resource, Resource::Custom(62));
+    }
+
+    #[test]
+    fn rules_use_the_first_matching_city_type() {
+        let rules = [
+            RuntimeRule {
+                probability: 0.25,
+                min: 1,
+                max: 1,
+                city_types: vec![7],
+            },
+            RuntimeRule {
+                probability: 1.0,
+                min: 2,
+                max: 4,
+                city_types: Vec::new(),
+            },
+        ];
+
+        assert_eq!(pick_rule(&rules, Some(7)).map(|rule| rule.min), Some(1));
+        assert_eq!(pick_rule(&rules, Some(3)).map(|rule| rule.min), Some(2));
+        assert_eq!(pick_rule(&rules, None).map(|rule| rule.min), Some(2));
     }
 }

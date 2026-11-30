@@ -10,7 +10,12 @@ use std::{collections::HashMap, ffi::CString};
 
 use patchy::{CallBridge, FlagPolicy, KeepReturn, PatchSession, Result, StackAlignment};
 
-use crate::{config::ShopPart, replay_call::replay_then_call, rng};
+use crate::{
+    config::ShopPart,
+    game::{ALL_PARTS, CURRENT_LOCATION, DEFINE_PART, SHOP_NODE_OFFSET},
+    replay_call::replay_then_call,
+    rng,
+};
 
 /// Stored representation of a custom part with its RNG parameters.
 struct CustomPart {
@@ -30,35 +35,15 @@ struct CustomPart {
 /// The list of custom parts (with config) to inject into weapon shops.
 static mut CUSTOM_PARTS: Vec<CustomPart> = Vec::new();
 
-// DefinePart function address
-// Body * __fastcall DefinePart(Body * allPartLibrary, char * moid, Node * categoryLibrary, int count)
-// On x86_64 Windows, __fastcall is the standard calling convention (RCX, RDX, R8, R9).
-#[cfg(feature = "1_151")]
-const DEFINE_PART_FN: usize = 0x1401fde40;
-#[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
-const DEFINE_PART_FN: usize = 0x14021b190;
-
-// Address of pointer to allPartLibrary (first arg to DefinePart, in RCX)
-#[cfg(feature = "1_151")]
-const ALL_PART_LIBRARY_PTR: usize = 0x143942568;
-#[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
-const ALL_PART_LIBRARY_PTR: usize = 0x143a139f0;
-
+/// The city type offset inside the city object.
 const CITY_TYPE_OFFSET: usize = 0x25c;
 
-// Offset from the city object to the category library node pointer.
-const CATEGORY_NODE_OFFSET: usize = 0x348;
-
-// Address of pointer to the city object, used to resolve the category library (in R8)
-// via +CATEGORY_NODE_OFFSET, and the city type (an i32 in 1–7) via +CITY_TYPE_OFFSET.
-// We follow [CATEGORY_ROOT_PTR] -> +CATEGORY_NODE_OFFSET if non-null, else fall back to [CATEGORY_FALLBACK_PTR].
-#[cfg(feature = "1_151")]
-const CATEGORY_ROOT_PTR: usize = 0x1439220f0;
+// The city object itself lives in [`crate::game::CURRENT_LOCATION`] and its shop node is behind
+// [`crate::game::SHOP_NODE_OFFSET`].
+// We follow `[CURRENT_LOCATION] + SHOP_NODE_OFFSET` if non-null, else fall back to `[CATEGORY_FALLBACK_PTR]`.
 #[cfg(feature = "1_151")]
 const CATEGORY_FALLBACK_PTR: usize = 0x147eed968;
 
-#[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
-const CATEGORY_ROOT_PTR: usize = 0x143a11940;
 #[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
 const CATEGORY_FALLBACK_PTR: usize = 0x147fc6f90;
 
@@ -191,10 +176,7 @@ pub unsafe fn patch_custom_parts(
 /// Returns `Some(1..=7)` on success, or `None` if the city object pointer is null
 /// or the value is outside the expected range.
 unsafe fn read_city_type() -> Option<u32> {
-    if CATEGORY_ROOT_PTR == 0x0 {
-        return None;
-    }
-    let city_obj = *(CATEGORY_ROOT_PTR as *const *const u8);
+    let city_obj = *(CURRENT_LOCATION as *const *const u8);
     if city_obj.is_null() {
         return None;
     }
@@ -208,11 +190,11 @@ unsafe fn read_city_type() -> Option<u32> {
 }
 
 /// Resolves the category library node pointer using the same logic as the game:
-/// Try `[CATEGORY_ROOT_PTR]` -> `+CATEGORY_NODE_OFFSET`, fall back to `[CATEGORY_FALLBACK_PTR]`.
+/// Try `[CURRENT_LOCATION] + SHOP_NODE_OFFSET`, fall back to `[CATEGORY_FALLBACK_PTR]`.
 unsafe fn get_category_node() -> *const u8 {
-    let root = *(CATEGORY_ROOT_PTR as *const *const u8);
+    let root = *(CURRENT_LOCATION as *const *const u8);
     if !root.is_null() {
-        let node = *((root as usize + CATEGORY_NODE_OFFSET) as *const *const u8);
+        let node = *((root as usize + SHOP_NODE_OFFSET) as *const *const u8);
         if !node.is_null() {
             return node;
         }
@@ -237,9 +219,9 @@ unsafe extern "C" fn inject_custom_parts() {
         count: i32,
     ) -> *const u8;
 
-    let define_part: DefinePartFn = std::mem::transmute(DEFINE_PART_FN as *const ());
+    let define_part: DefinePartFn = std::mem::transmute(DEFINE_PART as *const ());
 
-    let all_part_library = *(ALL_PART_LIBRARY_PTR as *const *const u8);
+    let all_part_library = *(ALL_PARTS as *const *const u8);
     if all_part_library.is_null() {
         return;
     }

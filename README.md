@@ -187,6 +187,7 @@ Part menus target Steam 1.163.
   * omitted: a new custom resource;
   * `"custom"`: a new custom resource, independent of hull/armor/fuel/ammo/leg;
   * `"hull"`, `"armor"`, `"fuel"`, `"ammo"`, `"leg"` or `10`/`20`/`30`/`40`/`50`: the matching vanilla resource name and icon;
+    the purchase spends that vanilla bar's stock (the shop's `Hull` bar, for example), not this menu's bar stock;
   * a number in `61` to `98`: that specific custom resource id;
   * `"none"`: no resource gating, so the parts cost money only.
 * `rules` is one rule or an array.

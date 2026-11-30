@@ -33,7 +33,7 @@ pub struct PartMenuConfig {
     /// Omitted means a new custom resource.
     /// `"none"` disables resource gating (the parts cost money only).
     /// `"custom"` forces a new custom resource.
-    /// `"hull"`, `"armor"`, `"fuel"`, `"ammo"`, `"leg"` or the matching numeric id (`10`, `20`, `30`, `40`, `50`) name a vanilla resource.
+    /// `"hull"`, `"armor"`, `"fuel"`, `"ammo"`, `"leg"` or the matching numeric id (`10`, `20`, `30`, `40`, `50`) name a vanilla resource, and the purchase spends that vanilla bar's stock instead of this menu's bar.
     /// An unused id in `61..=98` reserves a specific custom resource id.
     #[serde(default)]
     pub resource: Option<PartMenuResource>,
@@ -213,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn omitted_rules_mean_one_rule_with_the_shop_part_defaults() {
+    fn omitted_rules_and_parts_deserialize_as_empty() {
         let config: PartMenuConfig = serde_json::from_str(r#"{ "bar": "ITEM_PAPERS" }"#).unwrap();
 
         assert!(config.rules.is_empty());
