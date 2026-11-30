@@ -32,9 +32,14 @@ use crate::{
     config::ConfigPlane, structs::aircraft_logic::AircraftLogic, structs::sign_sprite::SignSprite,
 };
 
+/// Reads one counter out of a side's totals.
+type MunitionCounter = fn(&Totals) -> i32;
+
 /// Steam 1.163 addresses.
 #[cfg(not(feature = "1_151"))]
 mod v1_163 {
+    use super::MunitionCounter;
+
     /// The `CALL` to the aircraft panel inside `combatEvents`.
     pub(super) const PANEL_CALL: usize = 0x14029a8f6;
     /// The panel function that call reaches, logged when the patch is prepared.
@@ -74,11 +79,27 @@ mod v1_163 {
     pub(super) const PLAYER_ROSTER: usize = 0x147fc73b0;
     /// Enemy roster header.
     pub(super) const ENEMY_ROSTER: usize = 0x147fc75a8;
+
+    /// The munition icons in the game's order, with the counter each one shows.
+    ///
+    /// This panel has a gun entry after the three stock munitions.
+    pub(super) const MUNITIONS: &[(&str, MunitionCounter)] = &[
+        ("sign_GPB", |totals| totals.bombs),
+        ("sign_NAR", |totals| totals.rockets),
+        ("sign_AAM", |totals| totals.aam),
+        ("sign_GUN", |totals| totals.gun),
+    ];
+    /// This panel hides a type it has no planes of.
+    pub(super) const ALWAYS_SHOW_VANILLA_CRAFTS: bool = false;
+    /// This panel skips a munition entry whose count is zero.
+    pub(super) const HIDE_ZERO_MUNITIONS: bool = true;
 }
 
 /// Steam 1.151 addresses.
 #[cfg(feature = "1_151")]
 mod v1_151 {
+    use super::MunitionCounter;
+
     /// The `CALL` to the aircraft panel inside `combatEvents`.
     pub(super) const PANEL_CALL: usize = 0x140277bad;
     /// The panel function that call reaches, logged when the patch is prepared.
@@ -118,6 +139,19 @@ mod v1_151 {
     pub(super) const PLAYER_ROSTER: usize = 0x147eedd78;
     /// Enemy roster header.
     pub(super) const ENEMY_ROSTER: usize = 0x147eedec0;
+
+    /// The munition icons in the game's order, with the counter each one shows.
+    ///
+    /// This panel has no gun entry: the game only counts bombs, rockets and K-13.
+    pub(super) const MUNITIONS: &[(&str, MunitionCounter)] = &[
+        ("sign_GPB", |totals| totals.bombs),
+        ("sign_NAR", |totals| totals.rockets),
+        ("sign_AAM", |totals| totals.aam),
+    ];
+    /// This panel always draws the T-7 and LA-29 icons, even with no planes of that type.
+    pub(super) const ALWAYS_SHOW_VANILLA_CRAFTS: bool = true;
+    /// This panel draws all three munition entries unconditionally.
+    pub(super) const HIDE_ZERO_MUNITIONS: bool = false;
 }
 
 #[cfg(feature = "1_151")]
@@ -219,8 +253,8 @@ const ICON_MAX_HEIGHT: f32 = 73.0;
 const PLAYER_COLOR: u32 = 0xFF00_E4FF;
 const ENEMY_COLOR: u32 = 0xFFA8_FC00;
 
-const FONT_COUNT: &[u8] = b"pollock_60\0";
-const FONT_CAPTION: &[u8] = b"dinpro_14_reg\0";
+const FONT_COUNT: &CStr = c"pollock_60";
+const FONT_CAPTION: &CStr = c"dinpro_14_reg";
 
 /// A 2D point by value: `Gfx_DrawWorldLine` takes two of them in `RCX` and `RDX`.
 #[repr(C)]
@@ -235,32 +269,6 @@ impl Vec2 {
         Self { x, y }
     }
 }
-
-/// Reads one counter out of a side's totals.
-type MunitionCounter = fn(&Totals) -> i32;
-
-/// The munition icons in the game's order, with the counter each one shows.
-///
-/// 1.151 has no gun entry in this panel at all: the game only counts bombs, rockets and K-13.
-#[cfg(feature = "1_151")]
-const MUNITIONS: [(&str, MunitionCounter); 3] = [
-    ("sign_GPB", |totals| totals.bombs),
-    ("sign_NAR", |totals| totals.rockets),
-    ("sign_AAM", |totals| totals.aam),
-];
-#[cfg(not(feature = "1_151"))]
-const MUNITIONS: [(&str, MunitionCounter); 4] = [
-    ("sign_GPB", |totals| totals.bombs),
-    ("sign_NAR", |totals| totals.rockets),
-    ("sign_AAM", |totals| totals.aam),
-    ("sign_GUN", |totals| totals.gun),
-];
-
-/// 1.151 always draws the T-7 and LA-29 icons, even with no planes of that type.
-/// 1.163 hides a zero count instead.
-const ALWAYS_SHOW_VANILLA_CRAFTS: bool = cfg!(feature = "1_151");
-/// 1.151 draws all three munition entries unconditionally, while 1.163 skips a zero.
-const HIDE_ZERO_MUNITIONS: bool = cfg!(not(feature = "1_151"));
 
 /// The aircraft types of the `planes` section, installed once before the patch is prepared.
 static AIRCRAFT_TYPES: OnceLock<HashSet<String>> = OnceLock::new();
@@ -396,16 +404,16 @@ fn scan(roster_header: usize, types: &HashSet<String>) -> Option<Totals> {
         node = unsafe { (*node).next };
     }
 
-    totals.crafts = order(counts);
-    if ALWAYS_SHOW_VANILLA_CRAFTS {
+    if imp::ALWAYS_SHOW_VANILLA_CRAFTS {
         // 1.151 draws both vanilla icons unconditionally, so keep them even with zero planes.
         for vanilla in ["CRAFT_T7", "CRAFT_LA29"] {
-            if types.contains(vanilla) && !totals.crafts.iter().any(|(name, _)| name == vanilla) {
-                totals.crafts.push((vanilla.to_owned(), 0));
+            if types.contains(vanilla) && !counts.iter().any(|(name, _)| name == vanilla) {
+                counts.push((vanilla.to_owned(), 0));
             }
         }
-        totals.crafts = order(totals.crafts);
     }
+
+    totals.crafts = order(counts);
     Some(totals)
 }
 
@@ -480,6 +488,7 @@ fn measure(font: *mut c_void, text: &CStr) -> f32 {
 /// The scale an icon is drawn at, and its drawn half width.
 ///
 /// Art that already fits the pixel box is drawn at its own size.
+/// Art larger than the box is shrunk to fit, and a zero, negative or NaN extent falls back to its own size.
 fn icon_fit(sprite: *mut SignSprite) -> (f32, f32) {
     if sprite.is_null() {
         return (1.0, 0.0);
@@ -488,7 +497,7 @@ fn icon_fit(sprite: *mut SignSprite) -> (f32, f32) {
     // SAFETY: the handle came from the media manager and is live for the whole battle.
     let (width, height) = unsafe { ((*sprite).extent_x, (*sprite).extent_y) };
     let fit = (ICON_MAX_WIDTH / width).min(ICON_MAX_HEIGHT / height);
-    let scale = if (0.05..1.0).contains(&fit) { fit } else { 1.0 };
+    let scale = if fit > 0.0 && fit < 1.0 { fit } else { 1.0 };
 
     (scale, width * scale * 0.5)
 }
@@ -663,15 +672,15 @@ fn draw_side(
     let mut craft_rows = rows(craft_entries, COLUMNS);
     let craft_extent = lay_out(&mut craft_rows);
 
-    let munition_entries = MUNITIONS
+    let mut munition_entries = imp::MUNITIONS
         .iter()
         .filter_map(|(name, value)| {
             let count = value(totals);
-            (count != 0 || !HIDE_ZERO_MUNITIONS).then(|| entry(count_font, count, sprite(name)))
+            (count != 0 || !imp::HIDE_ZERO_MUNITIONS)
+                .then(|| entry(count_font, count, sprite(name)))
         })
-        .collect();
-    let mut munition_rows = rows(munition_entries, MUNITIONS.len());
-    let munition_extent = lay_out(&mut munition_rows);
+        .collect::<Vec<_>>();
+    let munition_extent = lay_out_row(&mut munition_entries);
 
     let content_width = LINE_LENGTH.max(craft_extent).max(munition_extent);
     let x0 = panel_x0(anchor, max_right, content_width);
@@ -692,8 +701,8 @@ fn draw_side(
     draw_divider(colour, x0, LINE_Y + shift, content_width);
     draw_text(caption_font, x0, MUNITION_CAPTION_Y + shift, c"MUNITION");
 
-    // Munitions row: a single row, laid out from the same left edge.
-    for item in munition_rows.iter().flatten() {
+    // Munitions row: always a single row, laid out from the same left edge.
+    for item in &munition_entries {
         draw_text(
             count_font,
             x0 + item.label_x,
@@ -727,9 +736,9 @@ fn draw() {
     }
 
     // SAFETY: the game's own font creation, with the same names and scale.
-    let count_font = unsafe { font_setup(FONT_COUNT.as_ptr().cast(), 1.0, 0, ENEMY_COLOR) };
+    let count_font = unsafe { font_setup(FONT_COUNT.as_ptr(), 1.0, 0, ENEMY_COLOR) };
     // SAFETY: as above, with the caption's own font.
-    let caption_font = unsafe { font_setup(FONT_CAPTION.as_ptr().cast(), 1.0, 0, ENEMY_COLOR) };
+    let caption_font = unsafe { font_setup(FONT_CAPTION.as_ptr(), 1.0, 0, ENEMY_COLOR) };
 
     let width = graphics_width();
 
