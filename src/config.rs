@@ -11,12 +11,14 @@ use serde::{de::Deserializer, Deserialize, Serialize};
 
 mod elevation_rules;
 mod loadout;
+mod part_menus;
 mod plane;
 mod refuel;
 mod speed;
 
 pub use elevation_rules::ElevationRules;
 pub use loadout::{ConfigItemMunition, ConfigLoadout};
+pub use part_menus::{PartMenuConfig, PartMenuPart, PartMenuResource};
 pub use plane::{ConfigPlane, DEFAULT_PLANE_HEALTH};
 pub use refuel::RefuelConfig;
 pub use speed::{SpeedConfig, SpeedCurve, SpeedPreset};
@@ -102,6 +104,13 @@ pub struct Config {
     /// Multiple rules are useful when it should have different chances or quantities in different city types.
     #[serde(default, deserialize_with = "deserialize_shop_parts")]
     pub shop_parts: HashMap<String, Vec<ShopPart>>,
+    /// Part menus to add to city shops and the shipworks.
+    ///
+    /// Each entry is a bar (an `m_oid` with stats) plus the parts it offers.
+    /// A menu with a vanilla bar oid (`ITEM_HULL`, `ITEM_ARMOR`, `ITEM_FUEL`, `ITEM_AMMO` or `ITEM_LEG`) adds its parts to that existing menu.
+    /// Every other bar oid becomes a new part menu with its own stock.
+    #[serde(default)]
+    pub part_menus: Vec<PartMenuConfig>,
     /// Multiplies the money received when selling ship parts.
     ///
     /// `1.0` gives the normal amount, `2.0` doubles it, and `0.5` halves it.
@@ -126,16 +135,32 @@ pub struct Config {
     pub elevation_rules: ElevationRules,
 }
 
+fn default_enabled() -> bool {
+    true
+}
+
+fn default_sell_multiplier() -> f32 {
+    1.0
+}
+
 /// Controls how often and in what quantity one part can appear in city shops.
+///
+/// The same rule shape is used by the `rules` of a [`PartMenuConfig`], so every field can be omitted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ShopPart {
     /// Chance that the part will be added when a shop is generated.
     ///
     /// Use a value from `0.0` (never) to `1.0` (always). For example, `0.25` is a 25% chance.
+    /// The default is `1.0`.
     pub probability: f32,
     /// Smallest number of copies that can be added when the chance succeeds.
+    ///
+    /// The default is `1`.
     pub min_parts: u32,
     /// Largest number of copies that can be added when the chance succeeds.
+    ///
+    /// The default is `1`.
     pub max_parts: u32,
     /// City type numbers where this rule is allowed to apply.
     ///
@@ -155,29 +180,32 @@ pub struct ShopPart {
     pub city_types: Vec<u32>,
 }
 
-/// Accepts either a single `ShopPart` object or an array of `ShopPart` objects.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum OneOrMany {
-    Many(Vec<ShopPart>),
-    One(ShopPart),
-}
-
-impl OneOrMany {
-    fn into_vec(self) -> Vec<ShopPart> {
-        match self {
-            OneOrMany::One(part) => vec![part],
-            OneOrMany::Many(parts) => parts,
+impl Default for ShopPart {
+    fn default() -> Self {
+        Self {
+            probability: 1.0,
+            min_parts: 1,
+            max_parts: 1,
+            city_types: Vec::new(),
         }
     }
 }
 
-fn default_enabled() -> bool {
-    true
+/// Accepts either a single item or an array of items.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum OneOrMany<T> {
+    Many(Vec<T>),
+    One(T),
 }
 
-fn default_sell_multiplier() -> f32 {
-    1.0
+impl<T> OneOrMany<T> {
+    fn into_vec(self) -> Vec<T> {
+        match self {
+            Self::One(value) => vec![value],
+            Self::Many(values) => values,
+        }
+    }
 }
 
 /// Custom deserializer for `shop_parts`.
@@ -189,8 +217,23 @@ fn deserialize_shop_parts<'de, D>(
 where
     D: Deserializer<'de>,
 {
-    let raw: HashMap<String, OneOrMany> = HashMap::deserialize(deserializer)?;
+    let raw: HashMap<String, OneOrMany<ShopPart>> = HashMap::deserialize(deserializer)?;
     Ok(raw.into_iter().map(|(k, v)| (k, v.into_vec())).collect())
+}
+
+/// Returns the `shop_parts` entries that should be injected into city shops.
+///
+/// The list is ignored while `enable_shop_parts` is off, so leftover entries cannot silently re-enable the feature.
+#[must_use]
+pub fn shop_parts_to_inject(
+    enable: bool,
+    parts: &HashMap<String, Vec<ShopPart>>,
+) -> HashMap<String, Vec<ShopPart>> {
+    if enable {
+        parts.clone()
+    } else {
+        HashMap::new()
+    }
 }
 
 impl Default for Config {
@@ -214,6 +257,7 @@ impl Default for Config {
             planes: plane_config,
             enable_shop_parts: false,
             shop_parts: HashMap::new(),
+            part_menus: Vec::new(),
             sell_multiplier: 1.0,
             refuel: RefuelConfig::default(),
             speed: SpeedConfig::default(),
@@ -293,5 +337,42 @@ mod tests {
         assert_eq!(config.refuel.ai_rate_multiplier, 1.0);
         assert_eq!(config.speed.preset, SpeedPreset::Custom);
         assert_eq!(config.speed.exponent, 0.75);
+    }
+
+    #[test]
+    fn the_part_menus_section_is_read_into_the_config() {
+        let json = OLD_CONFIG.replacen(
+            "\"planes\"",
+            r#""part_menus": [{ "bar": "ITEM_PAPERS", "parts": ["MDL_QUARTERS_01"] }],
+        "planes""#,
+            1,
+        );
+        let config: Config = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(config.part_menus.len(), 1);
+        assert_eq!(config.part_menus[0].bar, "ITEM_PAPERS");
+        assert_eq!(
+            config.part_menus[0].parts[0].oid_and_cost(),
+            ("MDL_QUARTERS_01", None)
+        );
+    }
+
+    #[test]
+    fn a_shop_part_rule_can_omit_every_field() {
+        let rule: ShopPart = serde_json::from_str("{}").unwrap();
+
+        assert_eq!(rule.probability, 1.0);
+        assert_eq!(rule.min_parts, 1);
+        assert_eq!(rule.max_parts, 1);
+        assert!(rule.city_types.is_empty());
+    }
+
+    #[test]
+    fn disabled_shop_parts_are_not_injected_even_when_listed() {
+        let mut parts = HashMap::new();
+        parts.insert("MDL_QUARTERS_01".to_string(), vec![ShopPart::default()]);
+
+        assert!(shop_parts_to_inject(false, &parts).is_empty());
+        assert_eq!(shop_parts_to_inject(true, &parts).len(), 1);
     }
 }

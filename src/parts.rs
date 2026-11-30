@@ -30,35 +30,37 @@ struct CustomPart {
 /// The list of custom parts (with config) to inject into weapon shops.
 static mut CUSTOM_PARTS: Vec<CustomPart> = Vec::new();
 
-// DefinePart function address
-// Body * __fastcall DefinePart(Body * allPartLibrary, char * moid, Node * categoryLibrary, int count)
-// On x86_64 Windows, __fastcall is the standard calling convention (RCX, RDX, R8, R9).
+/// `DefinePart(ALL_PARTS, oid, library, count)`.
 #[cfg(feature = "1_151")]
-const DEFINE_PART_FN: usize = 0x1401fde40;
+pub(crate) const DEFINE_PART: usize = 0x1401fde40;
+/// `DefinePart(ALL_PARTS, oid, library, count)`.
 #[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
-const DEFINE_PART_FN: usize = 0x14021b190;
+pub(crate) const DEFINE_PART: usize = 0x14021b190;
 
-// Address of pointer to allPartLibrary (first arg to DefinePart, in RCX)
+/// The global `ALL_PARTS` library pointer.
 #[cfg(feature = "1_151")]
-const ALL_PART_LIBRARY_PTR: usize = 0x143942568;
+pub(crate) const ALL_PARTS: usize = 0x143942568;
+/// The global `ALL_PARTS` library pointer.
 #[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
-const ALL_PART_LIBRARY_PTR: usize = 0x143a139f0;
+pub(crate) const ALL_PARTS: usize = 0x143a139f0;
 
+/// The city object (`CURRENT_LOCATION`).
+#[cfg(feature = "1_151")]
+pub(crate) const CURRENT_LOCATION: usize = 0x1439220f0;
+/// The city object (`CURRENT_LOCATION`).
+#[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
+pub(crate) const CURRENT_LOCATION: usize = 0x143a11940;
+
+/// `CURRENT_LOCATION + shop node` (the city object is not modeled in `highfleet-rs`).
+pub(crate) const SHOP_NODE_OFFSET: usize = 0x348;
+
+/// The city type offset inside the city object.
 const CITY_TYPE_OFFSET: usize = 0x25c;
 
-// Offset from the city object to the category library node pointer.
-const CATEGORY_NODE_OFFSET: usize = 0x348;
-
-// Address of pointer to the city object, used to resolve the category library (in R8)
-// via +CATEGORY_NODE_OFFSET, and the city type (an i32 in 1–7) via +CITY_TYPE_OFFSET.
-// We follow [CATEGORY_ROOT_PTR] -> +CATEGORY_NODE_OFFSET if non-null, else fall back to [CATEGORY_FALLBACK_PTR].
-#[cfg(feature = "1_151")]
-const CATEGORY_ROOT_PTR: usize = 0x1439220f0;
+// We follow `[CURRENT_LOCATION] + SHOP_NODE_OFFSET` if non-null, else fall back to `[CATEGORY_FALLBACK_PTR]`.
 #[cfg(feature = "1_151")]
 const CATEGORY_FALLBACK_PTR: usize = 0x147eed968;
 
-#[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
-const CATEGORY_ROOT_PTR: usize = 0x143a11940;
 #[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
 const CATEGORY_FALLBACK_PTR: usize = 0x147fc6f90;
 
@@ -72,12 +74,18 @@ const HOOK_ADDRESS: usize = 0x140299c5c;
 #[cfg(any(feature = "1_163", not(any(feature = "1_151", feature = "1_163"))))]
 const HOOK_ADDRESS: usize = 0x1402bcd49;
 
-/// Prepares a shop-generation patch that includes custom parts.
+/// Prepares a shop-generation patch that includes custom parts and/or part menus.
 ///
 /// `parts` is a map of part model ID strings (e.g. `"MDL_WEAPON_01"`) to their
 /// [`ShopPart`] configuration (probability, min/max count). Each time a shop is
 /// generated the probability is rolled independently per part; if it passes, a
 /// random count in `[min_parts, max_parts]` is chosen.
+///
+/// `menus` is the part-menu configuration. Each menu whose rule matches the
+/// city is injected by [`crate::part_menus::inject_menus`] as a shop bar.
+///
+/// The hook is installed when either list is non-empty, because both features
+/// share the same shop-generation site.
 ///
 /// # Safety
 /// Must be called while the game process memory is accessible and before the shop
@@ -85,9 +93,10 @@ const HOOK_ADDRESS: usize = 0x1402bcd49;
 pub unsafe fn patch_custom_parts(
     session: &mut PatchSession,
     parts: HashMap<String, Vec<ShopPart>>,
+    menus: &[crate::config::PartMenuConfig],
 ) -> Result {
-    if parts.is_empty() {
-        log::info!("No custom parts to inject, skipping patch.");
+    if parts.is_empty() && menus.is_empty() {
+        log::info!("No custom parts or part menus to inject, skipping patch.");
         return Ok(());
     }
 
@@ -96,60 +105,64 @@ pub unsafe fn patch_custom_parts(
         return Ok(());
     }
 
-    // Convert to CustomPart structs with stable CString pointers.
-    // Each part name can have multiple ShopPart entries (e.g. different
-    // probabilities per city type), so we flatten them all into one list.
-    let custom_parts: Vec<CustomPart> = parts
-        .into_iter()
-        .flat_map(|(name, cfgs)| {
-            let cs = match CString::new(name.clone()) {
-                Ok(cs) => cs,
-                Err(e) => {
-                    log::error!("Invalid part string '{}': {}", name, e);
-                    return Vec::new();
-                }
-            };
-
-            cfgs.into_iter()
-                .filter_map({
-                    let name = name.clone();
-                    let cs = cs.clone();
-                    move |cfg| {
-                        let probability = cfg.probability.clamp(0.0, 1.0);
-                        let min_parts = cfg.min_parts.max(1);
-                        let max_parts = cfg.max_parts.max(min_parts);
-                        log::info!(
-                            "  Part '{}': probability={:.0}%, count=[{}, {}]",
-                            name,
-                            probability * 100.0,
-                            min_parts,
-                            max_parts,
-                        );
-                        let city_types = cfg.city_types.clone();
-                        if !city_types.is_empty() {
-                            log::info!("    city_types={:?}", city_types);
-                        }
-                        Some(CustomPart {
-                            moid: cs.clone(),
-                            probability,
-                            min_parts,
-                            max_parts,
-                            city_types,
-                        })
+    let mut custom_parts: Vec<CustomPart> = Vec::new();
+    if !parts.is_empty() {
+        // Convert to CustomPart structs with stable CString pointers.
+        // Each part name can have multiple ShopPart entries (e.g. different
+        // probabilities per city type), so we flatten them all into one list.
+        custom_parts = parts
+            .into_iter()
+            .flat_map(|(name, cfgs)| {
+                let cs = match CString::new(name.clone()) {
+                    Ok(cs) => cs,
+                    Err(e) => {
+                        log::error!("Invalid part string '{}': {}", name, e);
+                        return Vec::new();
                     }
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
+                };
 
-    if custom_parts.is_empty() {
+                cfgs.into_iter()
+                    .filter_map({
+                        let name = name.clone();
+                        let cs = cs.clone();
+                        move |cfg| {
+                            let probability = cfg.probability.clamp(0.0, 1.0);
+                            let min_parts = cfg.min_parts.max(1);
+                            let max_parts = cfg.max_parts.max(min_parts);
+                            log::info!(
+                                "  Part '{}': probability={:.0}%, count=[{}, {}]",
+                                name,
+                                probability * 100.0,
+                                min_parts,
+                                max_parts,
+                            );
+                            let city_types = cfg.city_types.clone();
+                            if !city_types.is_empty() {
+                                log::info!("    city_types={:?}", city_types);
+                            }
+                            Some(CustomPart {
+                                moid: cs.clone(),
+                                probability,
+                                min_parts,
+                                max_parts,
+                                city_types,
+                            })
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    }
+
+    if custom_parts.is_empty() && menus.is_empty() {
         log::warn!("All custom part strings were invalid, skipping patch.");
         return Ok(());
     }
 
     log::info!(
-        "Preparing shop-generation patch for up to {} custom part type(s).",
-        custom_parts.len()
+        "Preparing shop-generation patch for up to {} custom part type(s) and {} part menu(s).",
+        custom_parts.len(),
+        menus.len()
     );
 
     // Seed the RNG once at init time.
@@ -180,10 +193,7 @@ pub unsafe fn patch_custom_parts(
 /// Returns `Some(1..=7)` on success, or `None` if the city object pointer is null
 /// or the value is outside the expected range.
 unsafe fn read_city_type() -> Option<u32> {
-    if CATEGORY_ROOT_PTR == 0x0 {
-        return None;
-    }
-    let city_obj = *(CATEGORY_ROOT_PTR as *const *const u8);
+    let city_obj = *(CURRENT_LOCATION as *const *const u8);
     if city_obj.is_null() {
         return None;
     }
@@ -197,11 +207,11 @@ unsafe fn read_city_type() -> Option<u32> {
 }
 
 /// Resolves the category library node pointer using the same logic as the game:
-/// Try `[CATEGORY_ROOT_PTR]` -> `+CATEGORY_NODE_OFFSET`, fall back to `[CATEGORY_FALLBACK_PTR]`.
+/// Try `[CURRENT_LOCATION] + SHOP_NODE_OFFSET`, fall back to `[CATEGORY_FALLBACK_PTR]`.
 unsafe fn get_category_node() -> *const u8 {
-    let root = *(CATEGORY_ROOT_PTR as *const *const u8);
+    let root = *(CURRENT_LOCATION as *const *const u8);
     if !root.is_null() {
-        let node = *((root as usize + CATEGORY_NODE_OFFSET) as *const *const u8);
+        let node = *((root as usize + SHOP_NODE_OFFSET) as *const *const u8);
         if !node.is_null() {
             return node;
         }
@@ -226,9 +236,9 @@ unsafe extern "C" fn inject_custom_parts() {
         count: i32,
     ) -> *const u8;
 
-    let define_part: DefinePartFn = std::mem::transmute(DEFINE_PART_FN as *const ());
+    let define_part: DefinePartFn = std::mem::transmute(DEFINE_PART as *const ());
 
-    let all_part_library = *(ALL_PART_LIBRARY_PTR as *const *const u8);
+    let all_part_library = *(ALL_PARTS as *const *const u8);
     if all_part_library.is_null() {
         return;
     }
@@ -267,4 +277,9 @@ unsafe extern "C" fn inject_custom_parts() {
         let moid_ptr = part.moid.as_ptr() as *const u8;
         define_part(all_part_library, moid_ptr, category_node, count);
     }
+
+    // Part menus share this hook. They inject one bar per matching rule into
+    // the same city shop node.
+    #[cfg(not(feature = "1_151"))]
+    crate::part_menus::inject_menus(category_node as usize, city_type);
 }
