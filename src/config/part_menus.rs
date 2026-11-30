@@ -1,11 +1,8 @@
 //! Settings for the `part_menus` section of `qol.json`.
 
-use std::{fmt, num::NonZeroU32};
+use std::num::NonZeroU32;
 
-use serde::{
-    de::{self, Deserializer, Visitor},
-    Deserialize, Serialize,
-};
+use serde::{de::Deserializer, Deserialize, Serialize};
 
 use super::{OneOrMany, ShopPart};
 
@@ -77,7 +74,8 @@ impl PartMenuPart {
 }
 
 /// The resource a [`PartMenuConfig`] spends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ResourceWire", into = "ResourceWire")]
 pub enum PartMenuResource {
     /// No resource gating; the parts cost money only.
     None,
@@ -89,65 +87,43 @@ pub enum PartMenuResource {
     CustomId(u32),
 }
 
-impl<'de> Deserialize<'de> for PartMenuResource {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct ResourceVisitor;
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ResourceWire {
+    Name(String),
+    Id(u32),
+}
 
-        impl Visitor<'_> for ResourceVisitor {
-            type Value = PartMenuResource;
+impl TryFrom<ResourceWire> for PartMenuResource {
+    type Error = String;
 
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a part-menu resource name or id")
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                match value.to_ascii_lowercase().as_str() {
-                    "none" => Ok(PartMenuResource::None),
-                    "custom" => Ok(PartMenuResource::Custom),
-                    "hull" => Ok(PartMenuResource::Vanilla(10)),
-                    "armor" => Ok(PartMenuResource::Vanilla(20)),
-                    "fuel" => Ok(PartMenuResource::Vanilla(30)),
-                    "ammo" => Ok(PartMenuResource::Vanilla(40)),
-                    "leg" => Ok(PartMenuResource::Vanilla(50)),
-                    _ => Err(E::custom(format!("unknown part-menu resource \"{value}\""))),
-                }
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                let id = u32::try_from(value)
-                    .map_err(|_| E::custom("part-menu resource id is too large"))?;
-                match id {
-                    10 | 20 | 30 | 40 | 50 => Ok(PartMenuResource::Vanilla(id)),
-                    61..=98 => Ok(PartMenuResource::CustomId(id)),
-                    _ => Err(E::custom(format!(
-                        "part-menu resource id {id} is not a vanilla id and is outside 61..=98"
-                    ))),
-                }
-            }
+    fn try_from(wire: ResourceWire) -> Result<Self, Self::Error> {
+        match wire {
+            ResourceWire::Name(value) => match value.to_ascii_lowercase().as_str() {
+                "none" => Ok(Self::None),
+                "custom" => Ok(Self::Custom),
+                "hull" => Ok(Self::Vanilla(10)),
+                "armor" => Ok(Self::Vanilla(20)),
+                "fuel" => Ok(Self::Vanilla(30)),
+                "ammo" => Ok(Self::Vanilla(40)),
+                "leg" => Ok(Self::Vanilla(50)),
+                _ => Err(format!("unknown part-menu resource \"{value}\"")),
+            },
+            ResourceWire::Id(id @ (10 | 20 | 30 | 40 | 50)) => Ok(Self::Vanilla(id)),
+            ResourceWire::Id(id @ 61..=98) => Ok(Self::CustomId(id)),
+            ResourceWire::Id(id) => Err(format!(
+                "part-menu resource id {id} is not a vanilla id and is outside 61..=98"
+            )),
         }
-
-        deserializer.deserialize_any(ResourceVisitor)
     }
 }
 
-impl Serialize for PartMenuResource {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::None => serializer.serialize_str("none"),
-            Self::Custom => serializer.serialize_str("custom"),
-            Self::Vanilla(id) | Self::CustomId(id) => serializer.serialize_u32(*id),
+impl From<PartMenuResource> for ResourceWire {
+    fn from(value: PartMenuResource) -> Self {
+        match value {
+            PartMenuResource::None => Self::Name("none".to_string()),
+            PartMenuResource::Custom => Self::Name("custom".to_string()),
+            PartMenuResource::Vanilla(id) | PartMenuResource::CustomId(id) => Self::Id(id),
         }
     }
 }
