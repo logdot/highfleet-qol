@@ -13,6 +13,7 @@ use crate::config::Config;
 compile_error!("select at most one of the `1_151` and `1_163` features");
 
 mod antitilt;
+mod blackout;
 pub mod config;
 mod dumpable;
 #[cfg(not(feature = "1_151"))]
@@ -20,6 +21,7 @@ mod elevation_rules;
 #[cfg(not(feature = "1_151"))]
 mod enemy_laser_warning;
 mod flare_crash;
+mod frame_time;
 mod guns;
 #[cfg(not(feature = "1_151"))]
 mod intro;
@@ -143,6 +145,12 @@ unsafe extern "C" fn init() -> bool {
         prepare_patch!(antitilt::patch_antitilt(&mut patch_session));
     } else {
         log::info!("Anti-tilt frame-time scaling disabled");
+    }
+
+    if config.enable_blackout_fps_fix {
+        prepare_patch!(blackout::patch_blackout(&mut patch_session));
+    } else {
+        log::info!("G-force blackout frame-time scaling disabled");
     }
 
     if config.enable_anti_wobble {

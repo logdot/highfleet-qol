@@ -55,6 +55,12 @@ pub struct Config {
     /// Turn it off if another mod already applies the same frame-time factor to that torque.
     #[serde(default = "default_enabled")]
     pub enable_antitilt_fps_fix: bool,
+    /// Scales the G-force blackout build-up by the frame time, so a blackout fills at the same speed at any frame rate.
+    /// This does not change anything at the vanilla 50 fps.
+    ///
+    /// Enabled by default.
+    #[serde(default = "default_enabled")]
+    pub enable_blackout_fps_fix: bool,
     /// Restore the native intro, skippable with a fresh key press or click.
     /// Steam 1.163 only; disabled by default.
     #[serde(default)]
@@ -246,6 +252,7 @@ impl Default for Config {
             enable_reduced_shake: false,
             enable_flare_crash_fix: true,
             enable_antitilt_fps_fix: true,
+            enable_blackout_fps_fix: true,
             enable_intro: false,
             enemy_laser_warning: true,
             enemy_sound_warning: true,
@@ -318,6 +325,7 @@ mod tests {
         let config: Config = serde_json::from_str(OLD_CONFIG).unwrap();
 
         assert!(config.enable_reduced_shake);
+        assert!(config.enable_blackout_fps_fix);
         assert_eq!(config.refuel.player_rate_multiplier, 1.0);
         assert_eq!(config.speed.preset, SpeedPreset::Vanilla);
     }
