@@ -24,13 +24,13 @@ use std::{
 use highfleet::general::{EscadraString, Link, SentinelList};
 #[cfg(feature = "1_151")]
 use highfleet::v1_151::Body;
+// 1.151 stores the aircraft logic untyped, so both versions read the 1.163 layout.
+use highfleet::v1_163::AircraftLogic;
 #[cfg(not(feature = "1_151"))]
 use highfleet::v1_163::Body;
 use patchy::{CallBridge, FlagPolicy, KeepReturn, PatchSession, Result, StackAlignment};
 
-use crate::{
-    config::ConfigPlane, structs::aircraft_logic::AircraftLogic, structs::sign_sprite::SignSprite,
-};
+use crate::{config::ConfigPlane, structs::sign_sprite::SignSprite};
 
 /// Reads one counter out of a side's totals.
 type MunitionCounter = fn(&Totals) -> i32;
@@ -353,6 +353,28 @@ fn graphics_width() -> f32 {
     (unsafe { *(imp::GRAPHICS_WIDTH as *const i32) }) as f32
 }
 
+/// The body's aircraft-logic record, read through the layout both versions share.
+///
+/// 1.163 types `Body::aircraft_logic` as [`AircraftLogic`], while 1.151 still stores it as a bare `*mut ISerializable`.
+/// The record itself is identical, so both versions read the same type.
+///
+/// # Safety
+///
+/// `part` must be a live body of the current battle.
+unsafe fn aircraft_logic(part: *mut Body) -> *mut AircraftLogic {
+    // SAFETY: the field is a record the aircraft owns for as long as it exists.
+    unsafe {
+        #[cfg(feature = "1_151")]
+        {
+            (*part).aircraft_logic as *mut AircraftLogic
+        }
+        #[cfg(not(feature = "1_151"))]
+        {
+            (*part).aircraft_logic
+        }
+    }
+}
+
 /// Sums one side's roster, or `None` when that side has no roster at all.
 ///
 /// This is the game's own rule: a part counts when its body carries the `Body` code and its `Stats.m_category` has the aircraft bit.
@@ -388,13 +410,14 @@ fn scan(roster_header: usize, types: &HashSet<String>) -> Option<Totals> {
             }
 
             // SAFETY: the body owns its aircraft-logic record while the aircraft exists.
-            let logic = unsafe { (*part).aircraft_logic as *mut AircraftLogic };
+            let logic = unsafe { aircraft_logic(part) };
             if !logic.is_null() {
                 // SAFETY: the record is live for the whole battle.
                 let logic = unsafe { &*logic };
-                totals.bombs += logic.bombs.count;
-                totals.rockets += logic.rockets.count;
-                totals.aam += logic.aa_missiles.count;
+                // The panel counts list entries, and a list cannot hold more indices than the ammo table has rows.
+                totals.bombs += logic.bomb_ammo_indices.length as i32;
+                totals.rockets += logic.rocket_ammo_indices.length as i32;
+                totals.aam += logic.missile_ammo_indices.length as i32;
                 let rounds = logic.gun_load + logic.gun_reserve_ammo;
                 totals.gun += rounds * ROUNDS_PER_GUN_AMMO;
             }
