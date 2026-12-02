@@ -78,6 +78,13 @@ pub struct Config {
     /// Enabled by default; Steam 1.163 only.
     #[serde(default = "default_enabled")]
     pub enemy_sound_warning: bool,
+    /// Draws the yellow-green defence arcs around ships in combat.
+    ///
+    /// Each arc covers the directions a loaded weapon protects; on 1.163 it also grows thicker with the rounds left for them, so a Palash (KAZ) band shrinks as it spends charges.
+    /// Set it to `false` to remove the arcs; every other combat marker stays.
+    /// Enabled by default.
+    #[serde(default = "default_enabled")]
+    pub show_kaz_overlay: bool,
     /// Stops armor-piercing projectiles from being forced to a shorter lifetime.
     ///
     /// Disabled by default.
@@ -262,6 +269,7 @@ impl Default for Config {
             enable_intro: false,
             enemy_laser_warning: true,
             enemy_sound_warning: true,
+            show_kaz_overlay: true,
             enable_unblocked_ttl: false,
             enable_arcade_zoom: true,
             max_zoom_level: 5,

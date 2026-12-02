@@ -41,6 +41,7 @@ This is what the file looks like by default:
   "enable_intro": false,
   "enemy_laser_warning": true,
   "enemy_sound_warning": true,
+  "show_kaz_overlay": true,
   "enable_arcade_zoom": true,
   "max_zoom_level": 5,
 
@@ -86,6 +87,10 @@ The list of toggles is:
     The screen no longer darkens when the ship is thrown around, and its breathing sounds stay silent.
 12. Part Menus (Steam 1.163 only): Add entries to `part_menus` to create shop bars with their own parts, stock and resource.
     See [Part menus](#part-menus).
+13. KAZ Overlay: Set `"show_kaz_overlay": false` to stop the game drawing the yellow-green defence arcs around ships in combat.
+    Each arc covers the directions a loaded weapon protects; on 1.163 it also grows thicker with the rounds left for them, so a Palash (KAZ) band shrinks as it spends charges.
+    Only that overlay is removed; every other combat marker, including the pre-fire warnings, stays.
+    Defaults to `true`, which is the game's own behaviour.
 
 ## Refuel rate and speed curve (1.163 only)
 
