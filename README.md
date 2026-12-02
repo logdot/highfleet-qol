@@ -50,7 +50,8 @@ This is what the file looks like by default:
     0.7,
     0.5,
     0.3
-  ]
+  ],
+  "enable_plane_icons_rework": true
 }
 ```
 
@@ -79,6 +80,10 @@ The list of toggles is:
    Compatible with `hf_wish_tilt`; set `"enable_antitilt_fps_fix": false` if another mod should apply the scaling instead.
 10. Part Menus (Steam 1.163 only): Add entries to `part_menus` to create shop bars with their own parts, stock and resource.
    See [Part menus](#part-menus).
+11. Plane Icons Rework: Shows every aircraft type listed in `planes` in the battle aircraft panel, not just the T-7 and LA-29.
+    Each type needs an animation named `sign_<aircraft name>`; a type without one still shows its count, with an empty slot for the icon.
+    See [Aircraft icons](#aircraft-icons).
+    Enabled by default, Steam 1.151 and 1.163.
 
 ## Refuel rate and speed curve (1.163 only)
 
@@ -144,6 +149,26 @@ Each entry in `planes` can set the aircraft's health and available loadouts. The
 `health` sets both current and maximum health whenever that aircraft launches. It must be greater than zero; missing or invalid values use the game's normal `30.0` health.
 
 Older configurations that store each plane as a loadout array are still accepted and use `30.0` health automatically.
+
+### Aircraft icons
+
+The battle screen's aircraft panel draws one icon per aircraft type from an animation named `sign_<aircraft name>`.
+That is the same convention the game uses for its own two types: `CRAFT_T7` uses `sign_T7` and `CRAFT_LA29` uses `sign_LA29`, so a `CRAFT_SB15` needs `sign_SB15`.
+Add the animation to any `.res` file included by `Media/media.res` and point it at whatever texture holds the art:
+
+```plaintext
+Animation sign_SB15
+{
+ texture = Static6
+ rect = 3986,211,98,98
+ hotspot = 49,49
+ frames = 1
+}
+```
+
+`sign_T7` is 58 x 73; art larger than that is shrunk to fit, so a 98 x 98 icon also works.
+A type whose animation is missing is still listed with its count, but its icon slot stays empty.
+Names are logged once when the panel first asks for them.
 
 ### Aircraft gun ammo
 

@@ -29,6 +29,7 @@ mod parts;
 mod plane;
 mod plane_guns;
 mod plane_health;
+mod plane_icons;
 #[cfg(not(feature = "1_151"))]
 mod refuel;
 mod replay_call;
@@ -234,6 +235,16 @@ unsafe extern "C" fn init() -> bool {
         &mut patch_session,
         config.sell_multiplier
     ));
+
+    if config.enable_plane_icons_rework {
+        prepare_patch!(plane_icons::patch_plane_icons(
+            &mut patch_session,
+            &config.planes
+        ));
+        log::info!("Plane icons rework enabled");
+    } else {
+        log::info!("Plane icons rework disabled");
+    }
 
     #[cfg(not(feature = "1_151"))]
     {
