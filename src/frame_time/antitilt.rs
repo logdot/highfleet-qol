@@ -12,7 +12,7 @@
 //!
 //! Steam 1.151 hooks the case's `mov rax,[rdi]; mov rcx,rdi; call [rax+slot]` block instead, which no 1.151 mod retargets.
 //!
-//! The frame `dt` is [`frame_time::frame_length`], which is `1 / CORE_FRAMERATE` times `CORE_TIMEWRAP`.
+//! The frame `dt` is [`frame_length`], which is `1 / CORE_FRAMERATE` times `CORE_TIMEWRAP`.
 //! Using it also keeps the anti-tilt consistent if the time wrap changes.
 //! Disabling `enable_antitilt_fps_fix` in `qol.json` leaves the game's own behaviour untouched and lets `hf_wish_tilt` apply the factor itself.
 
@@ -21,7 +21,7 @@ use patchy::{
     StackAlignment, Trampoline,
 };
 
-use crate::frame_time::{self, VANILLA_FRAMERATE};
+use super::{frame_length, VANILLA_FRAMERATE};
 
 /// `MOVAPS XMM1, XMM0`: moves the bridge's result over the torque the replay expects.
 const MOVE_RESULT_TO_TORQUE: [u8; 3] = [0x0F, 0x28, 0xC8];
@@ -82,7 +82,7 @@ fn scaled_torque(torque: f32, frame_time: f32) -> f32 {
 /// The game must be running, because this reads the frame length global.
 unsafe extern "C" fn scale_torque(_: f32, torque: f32) -> f32 {
     // SAFETY: the running game owns the frame length global.
-    let frame_time = unsafe { frame_time::frame_length() };
+    let frame_time = unsafe { frame_length() };
 
     scaled_torque(torque, frame_time)
 }

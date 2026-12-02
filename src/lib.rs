@@ -12,8 +12,6 @@ use crate::config::Config;
 #[cfg(all(feature = "1_151", feature = "1_163"))]
 compile_error!("select at most one of the `1_151` and `1_163` features");
 
-mod antitilt;
-mod blackout;
 pub mod config;
 mod dumpable;
 #[cfg(not(feature = "1_151"))]
@@ -142,15 +140,15 @@ unsafe extern "C" fn init() -> bool {
     }
 
     if config.enable_antitilt_fps_fix {
-        prepare_patch!(antitilt::patch_antitilt(&mut patch_session));
+        prepare_patch!(frame_time::antitilt::patch_antitilt(&mut patch_session));
     } else {
         log::info!("Anti-tilt frame-time scaling disabled");
     }
 
     if !config.enable_g_force_blackout {
-        prepare_patch!(blackout::patch_blackout_off(&mut patch_session));
+        prepare_patch!(frame_time::blackout::patch_blackout_off(&mut patch_session));
     } else if config.enable_blackout_fps_fix {
-        prepare_patch!(blackout::patch_blackout(&mut patch_session));
+        prepare_patch!(frame_time::blackout::patch_blackout(&mut patch_session));
     } else {
         log::info!("G-force blackout frame-time scaling disabled");
     }

@@ -19,7 +19,7 @@ use patchy::{
     Trampoline,
 };
 
-use crate::frame_time::{self, VANILLA_FRAMERATE};
+use super::{frame_length, VANILLA_FRAMERATE};
 
 /// `800000.0`, the vanilla divisor of the squared hull speed in the gain term (`0x140374AC0`).
 const GAIN_DIVISOR: f32 = 800_000.0;
@@ -45,7 +45,7 @@ mod v1_163 {
     /// Size of that block, which the callback replaces instead of replaying.
     pub(super) const STOLEN_SIZE: usize = 42;
     /// `breathAcceleration_`, the blackout level the overlay and the breathing sounds use.
-    pub(super) const ACCUMULATOR: usize = 0x1_43a1_1934;
+    pub(super) const ACCUMULATOR: *const f32 = 0x1_43a1_1934 as *const f32;
     /// `XMM0` already holds the hull speed.
     pub(super) const BEFORE_CALL: &[u8] = &[];
     /// The callback's result already lands in the `XMM0` the resumed clamp reads.
@@ -61,18 +61,13 @@ mod v1_151 {
     /// Size of that block, which the callback replaces instead of replaying.
     pub(super) const STOLEN_SIZE: usize = 42;
     /// `breathAcceleration_`, the blackout level the overlay and the breathing sounds use.
-    pub(super) const ACCUMULATOR: usize = 0x1_4392_20e4;
+    pub(super) const ACCUMULATOR: *const f32 = 0x1_4392_20e4 as *const f32;
 
-    /// `MOVAPS XMM0, XMM6`: moves the hull speed into the callback's first argument.
-    const MOVE_SPEED_TO_ARGUMENT: [u8; 3] = [0x0F, 0x28, 0xC6];
+    /// `MOVAPS XMM0, XMM6`: `XMM6` holds the hull speed, which is the callback's first argument.
+    pub(super) const BEFORE_CALL: &[u8] = &[0x0F, 0x28, 0xC6];
 
-    /// `MOVAPS XMM6, XMM0`: moves the advanced level into the register the resumed code reads.
-    const MOVE_RESULT_TO_LEVEL: [u8; 3] = [0x0F, 0x28, 0xF0];
-
-    /// `XMM6` holds the hull speed.
-    pub(super) const BEFORE_CALL: &[u8] = &MOVE_SPEED_TO_ARGUMENT;
-    /// The resumed clamp reads the level from `XMM6`.
-    pub(super) const AFTER_CALL: &[u8] = &MOVE_RESULT_TO_LEVEL;
+    /// `MOVAPS XMM6, XMM0`: the resumed clamp reads the advanced level from `XMM6`.
+    pub(super) const AFTER_CALL: &[u8] = &[0x0F, 0x28, 0xF0];
 }
 
 #[cfg(feature = "1_151")]
@@ -99,12 +94,7 @@ fn advance(level: f32, hull_speed: f32, frame_length: f32, gain_scale: f32) -> f
 /// The game must be running, because this reads its globals.
 unsafe fn advance_with(hull_speed: f32, gain_scale: f32) -> f32 {
     // SAFETY: the running game owns both globals: the level of the blackout overlay and the frame length in seconds.
-    let (level, frame_length) = unsafe {
-        (
-            (imp::ACCUMULATOR as *const f32).read(),
-            frame_time::frame_length(),
-        )
-    };
+    let (level, frame_length) = unsafe { (imp::ACCUMULATOR.read(), frame_length()) };
 
     advance(level, hull_speed, frame_length, gain_scale)
 }
