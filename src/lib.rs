@@ -23,6 +23,7 @@ mod frame_time;
 mod guns;
 #[cfg(not(feature = "1_151"))]
 mod intro;
+mod kaz_overlay;
 #[cfg(not(feature = "1_151"))]
 mod part_menus;
 mod parts;
@@ -205,6 +206,10 @@ unsafe extern "C" fn init() -> bool {
         log::info!("Unblocked TTL enabled");
     } else {
         log::info!("Unblocked TTL disabled");
+    }
+
+    if !config.show_kaz_overlay {
+        prepare_patch!(kaz_overlay::prepare(&mut patch_session));
     }
 
     plane::patch_planes(&config.planes);
