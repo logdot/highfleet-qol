@@ -61,6 +61,11 @@ pub struct Config {
     /// Enabled by default.
     #[serde(default = "default_enabled")]
     pub enable_blackout_fps_fix: bool,
+    /// Turns the G-force blackout off, so the screen never darkens from manoeuvring and its breathing sounds stay silent.
+    ///
+    /// Enabled by default, which is the game's own effect.
+    #[serde(default = "default_enabled")]
+    pub enable_g_force_blackout: bool,
     /// Restore the native intro, skippable with a fresh key press or click.
     /// Steam 1.163 only; disabled by default.
     #[serde(default)]
@@ -253,6 +258,7 @@ impl Default for Config {
             enable_flare_crash_fix: true,
             enable_antitilt_fps_fix: true,
             enable_blackout_fps_fix: true,
+            enable_g_force_blackout: true,
             enable_intro: false,
             enemy_laser_warning: true,
             enemy_sound_warning: true,

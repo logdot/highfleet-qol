@@ -147,7 +147,9 @@ unsafe extern "C" fn init() -> bool {
         log::info!("Anti-tilt frame-time scaling disabled");
     }
 
-    if config.enable_blackout_fps_fix {
+    if !config.enable_g_force_blackout {
+        prepare_patch!(blackout::patch_blackout_off(&mut patch_session));
+    } else if config.enable_blackout_fps_fix {
         prepare_patch!(blackout::patch_blackout(&mut patch_session));
     } else {
         log::info!("G-force blackout frame-time scaling disabled");

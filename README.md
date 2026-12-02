@@ -37,6 +37,7 @@ This is what the file looks like by default:
   "enable_flare_crash_fix": true,
   "enable_antitilt_fps_fix": true,
   "enable_blackout_fps_fix": true,
+  "enable_g_force_blackout": true,
   "enable_intro": false,
   "enemy_laser_warning": true,
   "enemy_sound_warning": true,
@@ -81,7 +82,9 @@ The list of toggles is:
 10. Blackout FPS Fix: At a raised `CORE_FRAMERATE` the G-force blackout fills faster than the game intends, because the game adds its whole gain once per frame.
     QOL keeps the fill speed the same at any frame rate, and nothing changes at 50 fps.
     Set `"enable_blackout_fps_fix": false` to leave the game's own behaviour untouched.
-11. Part Menus (Steam 1.163 only): Add entries to `part_menus` to create shop bars with their own parts, stock and resource.
+11. G-Force Blackout: Set `"enable_g_force_blackout": false` to remove the blackout effect entirely.
+    The screen no longer darkens when the ship is thrown around, and its breathing sounds stay silent.
+12. Part Menus (Steam 1.163 only): Add entries to `part_menus` to create shop bars with their own parts, stock and resource.
     See [Part menus](#part-menus).
 
 ## Refuel rate and speed curve (1.163 only)

@@ -7,6 +7,9 @@
 //! The trampoline replaces the whole accumulation with a call to [`accumulate`], which turns the vanilla per-frame gain into a per-second rate and scales the step, decay included, by the frame length.
 //! At the vanilla frame rate the arithmetic is unchanged: the `0.02` per frame is one unit per second and the decay is `0.5` per second.
 //!
+//! `enable_g_force_blackout: false` installs the same site with [`accumulate_without_gain`] instead, which multiplies the gain by `0.0`.
+//! The level then only decays at the game's own rate, so the overlay never darkens and its breathing sounds stay at zero volume.
+//!
 //! Steam 1.163 keeps the hull speed in `XMM0`, which is already the callback's first argument.
 //! Steam 1.151 keeps it in `XMM6`, so its bridge moves the speed out and the advanced level back.
 //! Both sites resume at the game's own clamp, which writes the level to the accumulator the callback reads.
@@ -26,6 +29,12 @@ const GAIN_PER_FRAME: f32 = 0.02;
 
 /// `0.5`, the vanilla decay per second (`0x1403527A4`).
 const DECAY_PER_SECOND: f32 = 0.5;
+
+/// `1.0`, the scale of the vanilla gain.
+const FULL_GAIN: f32 = 1.0;
+
+/// `0.0`, the gain scale of `enable_g_force_blackout: false`, which leaves only the decay.
+const NO_GAIN: f32 = 0.0;
 
 #[cfg(not(feature = "1_151"))]
 mod v1_163 {
@@ -77,16 +86,18 @@ fn gain_per_second(hull_speed: f32) -> f32 {
 }
 
 /// Advances the blackout level by one frame of `frame_length` seconds.
-fn advance(level: f32, hull_speed: f32, frame_length: f32) -> f32 {
-    level + (gain_per_second(hull_speed) - DECAY_PER_SECOND) * frame_length
+///
+/// `gain_scale` multiplies the vanilla gain, so [`NO_GAIN`] leaves the game's own decay and turns the blackout off.
+fn advance(level: f32, hull_speed: f32, frame_length: f32, gain_scale: f32) -> f32 {
+    level + (gain_per_second(hull_speed) * gain_scale - DECAY_PER_SECOND) * frame_length
 }
 
-/// Reads the blackout level and the frame length, and returns the advanced level in `XMM0`.
+/// Reads the blackout level and the frame length, then returns the level after one frame with `gain_scale`.
 ///
 /// # Safety
 ///
 /// The game must be running, because this reads its globals.
-unsafe extern "C" fn accumulate(hull_speed: f32) -> f32 {
+unsafe fn advance_with(hull_speed: f32, gain_scale: f32) -> f32 {
     // SAFETY: the running game owns both globals: the level of the blackout overlay and the frame length in seconds.
     let (level, frame_length) = unsafe {
         (
@@ -95,18 +106,38 @@ unsafe extern "C" fn accumulate(hull_speed: f32) -> f32 {
         )
     };
 
-    advance(level, hull_speed, frame_length)
+    advance(level, hull_speed, frame_length, gain_scale)
 }
 
-/// Builds a trampoline that advances the blackout level and resumes the game.
-fn trampoline(site: DetourSite) -> Result<Trampoline> {
+/// Advances the blackout level with the vanilla gain, in `XMM0`.
+///
+/// # Safety
+///
+/// The game must be running, because this reads its globals.
+unsafe extern "C" fn accumulate(hull_speed: f32) -> f32 {
+    // SAFETY: the caller is the game, which is running.
+    unsafe { advance_with(hull_speed, FULL_GAIN) }
+}
+
+/// Advances the blackout level without any gain, so it can only decay, in `XMM0`.
+///
+/// # Safety
+///
+/// The game must be running, because this reads its globals.
+unsafe extern "C" fn accumulate_without_gain(hull_speed: f32) -> f32 {
+    // SAFETY: the caller is the game, which is running.
+    unsafe { advance_with(hull_speed, NO_GAIN) }
+}
+
+/// Builds a trampoline that advances the blackout level with `callback` and resumes the game.
+fn trampoline(site: DetourSite, callback: unsafe extern "C" fn(f32) -> f32) -> Result<Trampoline> {
     let mut trampoline = Trampoline::new();
 
     // SAFETY: the site runs inside the function body, where `RSP` is 16-byte aligned, and the bridge
     // keeps every volatile register except the `XMM0` that carries the result.
     unsafe {
         trampoline.call(CallBridge {
-            callback: accumulate as *const (),
+            callback: callback as *const (),
             incoming_stack: StackAlignment::Aligned16,
             flags: FlagPolicy::Preserve,
             keep_return: KeepReturn::Xmm0,
@@ -121,6 +152,24 @@ fn trampoline(site: DetourSite) -> Result<Trampoline> {
     Ok(trampoline)
 }
 
+/// Prepares a blackout patch that accumulates through `callback` and logs `message`.
+///
+/// # Safety
+///
+/// The hook address must belong to the running game image.
+/// The caller must not install this patch while another thread is executing the patched code.
+unsafe fn install(
+    session: &mut PatchSession,
+    callback: unsafe extern "C" fn(f32) -> f32,
+    message: &str,
+) -> Result {
+    session.detour_trampoline(imp::HOOK, imp::STOLEN_SIZE, |site| {
+        trampoline(site, callback)
+    })?;
+    log::info!("{message}");
+    Ok(())
+}
+
 /// Prepares the frame-rate-independent G-force blackout.
 ///
 /// # Safety
@@ -128,9 +177,31 @@ fn trampoline(site: DetourSite) -> Result<Trampoline> {
 /// The hook address must belong to the running game image.
 /// The caller must not install this patch while another thread is executing the patched code.
 pub unsafe fn patch_blackout(session: &mut PatchSession) -> Result {
-    session.detour_trampoline(imp::HOOK, imp::STOLEN_SIZE, trampoline)?;
-    log::info!("G-force blackout now builds up with the frame time (unchanged at 50 fps)");
-    Ok(())
+    // SAFETY: the caller guarantees the hook address and the quiet installation.
+    unsafe {
+        install(
+            session,
+            accumulate,
+            "G-force blackout now builds up with the frame time (unchanged at 50 fps)",
+        )
+    }
+}
+
+/// Prepares the G-force blackout suppression behind `enable_g_force_blackout`.
+///
+/// # Safety
+///
+/// The hook address must belong to the running game image.
+/// The caller must not install this patch while another thread is executing the patched code.
+pub unsafe fn patch_blackout_off(session: &mut PatchSession) -> Result {
+    // SAFETY: the caller guarantees the hook address and the quiet installation.
+    unsafe {
+        install(
+            session,
+            accumulate_without_gain,
+            "G-force blackout disabled",
+        )
+    }
 }
 
 #[cfg(test)]
@@ -149,7 +220,7 @@ mod tests {
         let frame_length = 1.0 / VANILLA_FRAMERATE;
 
         for hull_speed in [0.0, 50.0, 100.0, 300.0, 5000.0] {
-            let scaled = advance(0.25, hull_speed, frame_length);
+            let scaled = advance(0.25, hull_speed, frame_length, FULL_GAIN);
             let vanilla = vanilla_advance(0.25, hull_speed, frame_length);
 
             // The two orders round differently, so compare with a tolerance instead of exactly.
@@ -160,16 +231,30 @@ mod tests {
     #[test]
     fn one_second_of_flying_builds_the_same_blackout_at_any_frame_rate() {
         let at_50fps: f32 = (0..50).fold(0.0, |level, _| {
-            advance(level, 300.0, 1.0 / VANILLA_FRAMERATE)
+            advance(level, 300.0, 1.0 / VANILLA_FRAMERATE, FULL_GAIN)
         });
-        let at_100fps: f32 = (0..100).fold(0.0, |level, _| advance(level, 300.0, 1.0 / 100.0));
+        let at_100fps: f32 = (0..100).fold(0.0, |level, _| {
+            advance(level, 300.0, 1.0 / 100.0, FULL_GAIN)
+        });
 
         assert!((at_50fps - at_100fps).abs() < 1e-6);
         assert!(at_50fps > 0.0);
     }
 
     #[test]
+    fn a_zero_gain_never_raises_the_blackout() {
+        let frame_length = 1.0 / VANILLA_FRAMERATE;
+
+        // Any speed leaves only the vanilla decay behind.
+        let decayed = advance(0.5, 5000.0, frame_length, NO_GAIN);
+        assert!((decayed - (0.5 - DECAY_PER_SECOND * frame_length)).abs() < 1e-7);
+
+        // An empty level would clamp to the game's own zero instead of filling.
+        assert!(advance(0.0, 5000.0, frame_length, NO_GAIN) < 0.0);
+    }
+
+    #[test]
     fn a_frozen_clock_freezes_the_blackout() {
-        assert_eq!(advance(0.25, 5000.0, 0.0), 0.25);
+        assert_eq!(advance(0.25, 5000.0, 0.0, FULL_GAIN), 0.25);
     }
 }
