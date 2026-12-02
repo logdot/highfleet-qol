@@ -12,7 +12,7 @@
 //!
 //! Steam 1.151 hooks the case's `mov rax,[rdi]; mov rcx,rdi; call [rax+slot]` block instead, which no 1.151 mod retargets.
 //!
-//! The frame `dt` is the game clock at `time_related_global_`, which is `1 / CORE_FRAMERATE` times `CORE_TIMEWRAP`.
+//! The frame `dt` is [`frame_length`], which is `1 / CORE_FRAMERATE` times `CORE_TIMEWRAP`.
 //! Using it also keeps the anti-tilt consistent if the time wrap changes.
 //! Disabling `enable_antitilt_fps_fix` in `qol.json` leaves the game's own behaviour untouched and lets `hf_wish_tilt` apply the factor itself.
 
@@ -21,8 +21,7 @@ use patchy::{
     StackAlignment, Trampoline,
 };
 
-/// `50.0`, the vanilla `CORE_FRAMERATE` the anti-tilt behaviour is defined for.
-const VANILLA_FRAMERATE: f32 = 50.0;
+use super::{frame_length, VANILLA_FRAMERATE};
 
 /// `MOVAPS XMM1, XMM0`: moves the bridge's result over the torque the replay expects.
 const MOVE_RESULT_TO_TORQUE: [u8; 3] = [0x0F, 0x28, 0xC8];
@@ -35,8 +34,6 @@ mod v1_163 {
     pub(super) const HOOK: usize = 0x1_4001_9be0;
     /// Size of those two instructions, which relocate unchanged into the trampoline.
     pub(super) const STOLEN_SIZE: usize = 9;
-    /// `time_related_global_`, in seconds.
-    pub(super) const FRAME_DT: usize = 0x1_403c_126c;
     /// `Body_AddTorque` is entered with the return address already pushed.
     pub(super) const STACK_ALIGNMENT: StackAlignment = StackAlignment::Offset8;
 
@@ -61,8 +58,6 @@ mod v1_151 {
     pub(super) const HOOK: usize = 0x1_4003_4469;
     /// Size of that block, which relocates unchanged into the trampoline.
     pub(super) const STOLEN_SIZE: usize = 12;
-    /// `time_related_global_`, in seconds.
-    pub(super) const FRAME_DT: usize = 0x1_4039_1184;
     /// The case runs inside the function body, where the prologue leaves `RSP` 16-byte aligned.
     pub(super) const STACK_ALIGNMENT: StackAlignment = StackAlignment::Aligned16;
 
@@ -84,10 +79,10 @@ fn scaled_torque(torque: f32, frame_time: f32) -> f32 {
 ///
 /// # Safety
 ///
-/// The game must be running, because this reads `time_related_global_`.
+/// The game must be running, because this reads the frame length global.
 unsafe extern "C" fn scale_torque(_: f32, torque: f32) -> f32 {
-    // SAFETY: the running game owns this global, which holds the frame length in seconds.
-    let frame_time = unsafe { (imp::FRAME_DT as *const f32).read() };
+    // SAFETY: the running game owns the frame length global.
+    let frame_time = unsafe { frame_length() };
 
     scaled_torque(torque, frame_time)
 }
