@@ -9,6 +9,7 @@ use std::{collections::HashMap, error::Error};
 use highfleet::general::EscadraString;
 use serde::{de::Deserializer, Deserialize, Serialize};
 
+mod elevation;
 mod elevation_rules;
 mod loadout;
 mod part_menus;
@@ -16,6 +17,7 @@ mod plane;
 mod refuel;
 mod speed;
 
+pub use elevation::{parse_key, ElevationConfig, ElevationKey, ElevationKeys};
 pub use elevation_rules::ElevationRules;
 pub use loadout::{ConfigItemMunition, ConfigLoadout};
 pub use part_menus::{PartMenuConfig, PartMenuPart, PartMenuResource};
@@ -151,6 +153,12 @@ pub struct Config {
     /// `vanilla` uses the game's own rules and is the default.
     #[serde(default)]
     pub elevation_rules: ElevationRules,
+    /// Lets you raise and lower the elevation of the part held in the ship editor.
+    /// Only has an effect on Steam 1.163.
+    ///
+    /// Disabled by default.
+    #[serde(default)]
+    pub elevation: ElevationConfig,
 }
 
 fn default_enabled() -> bool {
@@ -283,6 +291,7 @@ impl Default for Config {
             refuel: RefuelConfig::default(),
             speed: SpeedConfig::default(),
             elevation_rules: ElevationRules::default(),
+            elevation: ElevationConfig::default(),
         }
     }
 }
@@ -342,6 +351,7 @@ mod tests {
         assert!(config.enable_blackout_fps_fix);
         assert_eq!(config.refuel.player_rate_multiplier, 1.0);
         assert_eq!(config.speed.preset, SpeedPreset::Vanilla);
+        assert!(!config.elevation.enabled);
     }
 
     #[test]
