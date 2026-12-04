@@ -66,11 +66,9 @@ The list of toggles is:
      * Max Zoom: The maximum zoom level.
      * Min Zoom: The minimum zoom level (must be at least 0). This will be the default zoom when entering a battle.
      * Zoom levels: List of each zoom value. You can define as many zoom levels as you want. The first value is zoom level 0.
-6. Elevation Rules (Steam 1.163 only): Set `"elevation_rules": "classic"` to restore the 1.151 rules.
-   These cover free-standing parts, engines and the wider KAZ intercept cone.
-   For the full 1.151 KAZ, also edit `MDL_KAZ` in `OL.seria`.
-   Set `m_mdl_sectors_type=3`, `m_mdl_sectors_threshold=0.5` and `m_mdl_sectors_shift=1`.
-   The default `"vanilla"` and `"modern"` leave the 1.163 rules unchanged.
+6. Elevation Rules (Steam 1.163 only): `elevation_rules` chooses who blocks a gun's firing arc and whether engines are lifted.
+   The default leaves the game's own 1.163 rules.
+   See [Elevation rules](#elevation-rules-1163-only).
 7. Intro: On Steam 1.163, set `"enable_intro": true` in `qol.json` to restore the native startup logos.
    After the first second, a fresh key press or mouse click skips them.
    Remove the standalone hf_intro DLL before enabling this option.
@@ -127,6 +125,38 @@ If you used the standalone `refuel.dll` or `speed.dll` mods, remove them: both p
 
 * **Refuel**: multiplies how fast fleets take fuel at stations (`1.0` is normal; `0` stops refuelling and a negative value drains fuel). A huge value just means "fill up at once"; the amount is still capped by free tank space and station stock. The AI fleets use the same code, so `ai_rate_multiplier` changes how fast they refuel.
 * **Speed**: replaces the map cruise speed formula `speed (m/s) = coefficient * max(TWR - subtract, 0) ^ exponent` (the editor shows km/h, which is m/s times 3.6). The 1.163 game uses `50 * sqrt(TWR - 1)`, which is `coefficient 50, subtract 1, exponent 0.5`. `"preset"` picks the curve: `"vanilla"` (the default) is the game's own curve for the running version, `"classic"` is the linear 1.151 curve `25 * TWR`, `"modern"` is the 1.163 curve, and `"custom"` uses the three numbers. Only 1.163 is supported for now, so `vanilla` is the same as `modern`. `max_kmh` caps the speed (`0` is no cap). The game caches each ship's speed, so reopen or edit a ship to see a change, and restart the game after editing the config.
+
+## Elevation rules (1.163 only)
+
+`elevation_rules` decides which parts can block a gun's firing arc and whether engine parts are lifted by their neighbours.
+The default `"preset": "vanilla"` keeps the game's own 1.163 rules, and nothing is patched.
+
+```json
+"elevation_rules": {
+  "preset": "classic",
+  "guns_block_arcs": null,
+  "engines_block_arcs": null,
+  "engines_get_elevation": null
+}
+```
+
+| preset | `guns_block_arcs` | `engines_block_arcs` | `engines_get_elevation` | KAZ cone |
+|---|---|---|---|---|
+| `vanilla` (default) | `true` | `true` | `false` | pi/4 |
+| `modern` | `true` | `true` | `false` | pi/4 |
+| `classic` | `false` | `false` | `true` | 1.2 rad |
+
+The table lists the value each preset gives a key.
+The three overrides replace one value each: `true` or `false` picks that rule, and `null` or a missing key inherits the preset.
+The KAZ intercept cone follows the preset and cannot be overridden.
+
+* `guns_block_arcs`: `true` means a free-standing swivel gun at the shooter's own height level blocks another gun's arc, which is the 1.163 rule that `false` removes.
+  Free-standing legs and debris follow this value too.
+* `engines_block_arcs`: the same rule for a free-standing engine.
+* `engines_get_elevation`: `true` lifts engine parts by adjacency exactly like parts carrying guns, which is the 1.151 rule.
+
+A bare preset string such as `"elevation_rules": "classic"` is still accepted and means that preset with no overrides.
+For the full 1.151 KAZ, also edit `MDL_KAZ` in `OL.seria`: set `m_mdl_sectors_type=3`, `m_mdl_sectors_threshold=0.5` and `m_mdl_sectors_shift=1`.
 
 ## Aircraft settings
 
