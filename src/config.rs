@@ -16,7 +16,7 @@ mod plane;
 mod refuel;
 mod speed;
 
-pub use elevation_rules::ElevationRules;
+pub use elevation_rules::{ElevationPreset, ElevationRules, ResolvedElevationRules};
 pub use loadout::{ConfigItemMunition, ConfigLoadout};
 pub use part_menus::{PartMenuConfig, PartMenuPart, PartMenuResource};
 pub use plane::{ConfigPlane, DEFAULT_PLANE_HEALTH};
@@ -144,11 +144,12 @@ pub struct Config {
     /// Uses the game's own curve by default.
     #[serde(default)]
     pub speed: SpeedConfig,
-    /// Chooses the firing-arc rules on Steam 1.163.
-    /// `classic` restores the 1.151 rules.
-    /// These cover free-standing parts, engines and the KAZ intercept cone.
-    /// `modern` uses the 1.163 rules, which make those checks stricter.
-    /// `vanilla` uses the game's own rules and is the default.
+    /// Chooses the firing-arc and elevation rules on Steam 1.163.
+    ///
+    /// `preset` picks the game's own rules (`vanilla`), the 1.163 rules (`modern`) or the 1.151 rules (`classic`).
+    /// The three overrides replace one rule of the preset each and accept `null` to inherit it.
+    /// A bare preset string is accepted for older config files.
+    /// `vanilla` is the default and leaves the game's rules unchanged.
     #[serde(default)]
     pub elevation_rules: ElevationRules,
 }
@@ -359,6 +360,20 @@ mod tests {
         assert_eq!(config.refuel.ai_rate_multiplier, 1.0);
         assert_eq!(config.speed.preset, SpeedPreset::Custom);
         assert_eq!(config.speed.exponent, 0.75);
+    }
+
+    #[test]
+    fn a_bare_elevation_rules_string_still_loads() {
+        let json = OLD_CONFIG.replacen(
+            "\"planes\"",
+            r#""elevation_rules": "classic",
+        "planes""#,
+            1,
+        );
+        let config: Config = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(config.elevation_rules.preset, ElevationPreset::Classic);
+        assert!(config.elevation_rules.resolve().wide_kaz_cone);
     }
 
     #[test]
