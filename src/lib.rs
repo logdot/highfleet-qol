@@ -38,6 +38,8 @@ mod sell_multiplier;
 mod shake;
 #[cfg(not(feature = "1_151"))]
 mod speed;
+#[cfg(not(feature = "1_151"))]
+mod standstill;
 mod structs;
 mod ttl;
 mod zoom;
@@ -267,6 +269,11 @@ unsafe extern "C" fn init() -> bool {
             &mut patch_session,
             config.elevation_rules
         ));
+        prepare_patch!(standstill::prepare(&mut patch_session, &config.standstill));
+    }
+    #[cfg(feature = "1_151")]
+    if config.standstill.enabled {
+        log::warn!("Standstill is not available on 1.151, leaving it off");
     }
 
     if let Err(error) = patch_session.install_permanently() {

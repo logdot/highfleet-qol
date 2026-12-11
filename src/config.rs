@@ -15,6 +15,7 @@ mod part_menus;
 mod plane;
 mod refuel;
 mod speed;
+mod standstill;
 
 pub use elevation_rules::ElevationRules;
 pub use loadout::{ConfigItemMunition, ConfigLoadout};
@@ -22,6 +23,9 @@ pub use part_menus::{PartMenuConfig, PartMenuPart, PartMenuResource};
 pub use plane::{ConfigPlane, DEFAULT_PLANE_HEALTH};
 pub use refuel::RefuelConfig;
 pub use speed::{SpeedConfig, SpeedCurve, SpeedPreset};
+pub(crate) use standstill::parse_standstill_key;
+pub use standstill::StandstillConfig;
+pub(crate) use standstill::StandstillSettings;
 
 use crate::plane as plane_runtime;
 
@@ -151,6 +155,12 @@ pub struct Config {
     /// `vanilla` uses the game's own rules and is the default.
     #[serde(default)]
     pub elevation_rules: ElevationRules,
+    /// Holds the player's ship still with its own engines while its toggle key is on.
+    /// Only has an effect on Steam 1.163.
+    ///
+    /// Disabled by default.
+    #[serde(default)]
+    pub standstill: StandstillConfig,
 }
 
 fn default_enabled() -> bool {
@@ -283,6 +293,7 @@ impl Default for Config {
             refuel: RefuelConfig::default(),
             speed: SpeedConfig::default(),
             elevation_rules: ElevationRules::default(),
+            standstill: StandstillConfig::default(),
         }
     }
 }
@@ -342,6 +353,32 @@ mod tests {
         assert!(config.enable_blackout_fps_fix);
         assert_eq!(config.refuel.player_rate_multiplier, 1.0);
         assert_eq!(config.speed.preset, SpeedPreset::Vanilla);
+        assert!(!config.standstill.enabled);
+    }
+
+    #[test]
+    fn the_standstill_section_is_read() {
+        let json = OLD_CONFIG.replacen(
+            "\"planes\"",
+            r#""standstill": {
+            "enabled": true,
+            "toggle_key": "V",
+            "input_speed": 80.0,
+            "stay_on_across_ships": true
+        },
+        "planes""#,
+            1,
+        );
+        let config: Config = serde_json::from_str(&json).unwrap();
+
+        assert!(config.standstill.enabled);
+        assert_eq!(config.standstill.toggle_key, "V");
+        assert_eq!(config.standstill.input_speed, 80.0);
+        assert!(config.standstill.stay_on_across_ships);
+        assert!(
+            config.standstill.hold_horizontal,
+            "missing values keep defaults"
+        );
     }
 
     #[test]
