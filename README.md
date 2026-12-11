@@ -91,6 +91,10 @@ The list of toggles is:
     Each arc covers the directions a loaded weapon protects; on 1.163 it also grows thicker with the rounds left for them, so a Palash (KAZ) band shrinks as it spends charges.
     Only that overlay is removed; every other combat marker, including the pre-fire warnings, stays.
     Defaults to `true`, which is the game's own behaviour.
+14. Standstill (Steam 1.163 only): `standstill` holds the player's ship still with its own engines while its toggle key is on.
+    `W/A/S/D` remain additive, so the ship nudges while a key is held and stops when it is released.
+    Disabled by default.
+    See [Standstill](#standstill-1163-only).
 
 ## Refuel rate and speed curve (1.163 only)
 
@@ -127,6 +131,59 @@ If you used the standalone `refuel.dll` or `speed.dll` mods, remove them: both p
 
 * **Refuel**: multiplies how fast fleets take fuel at stations (`1.0` is normal; `0` stops refuelling and a negative value drains fuel). A huge value just means "fill up at once"; the amount is still capped by free tank space and station stock. The AI fleets use the same code, so `ai_rate_multiplier` changes how fast they refuel.
 * **Speed**: replaces the map cruise speed formula `speed (m/s) = coefficient * max(TWR - subtract, 0) ^ exponent` (the editor shows km/h, which is m/s times 3.6). The 1.163 game uses `50 * sqrt(TWR - 1)`, which is `coefficient 50, subtract 1, exponent 0.5`. `"preset"` picks the curve: `"vanilla"` (the default) is the game's own curve for the running version, `"classic"` is the linear 1.151 curve `25 * TWR`, `"modern"` is the 1.163 curve, and `"custom"` uses the three numbers. Only 1.163 is supported for now, so `vanilla` is the same as `modern`. `max_kmh` caps the speed (`0` is no cap). The game caches each ship's speed, so reopen or edit a ship to see a change, and restart the game after editing the config.
+
+## Standstill (1.163 only)
+
+Lets the ship hold its total velocity at zero with its own engines.
+Press the toggle key (`H` by default) in battle to engage it, and press it again to hand the controls back.
+While it is on, `W/A/S/D` are additive: they become a target velocity, so the ship nudges in that direction and returns to a stable hover when the key is released.
+`Q/E` hull rotation is still ignored while standstill is on.
+Weapons, flares and the mouse keep working.
+
+This replaces the standalone `hf_standstill` mod.
+Remove its DLL when enabling this section.
+
+The section is off by default.
+Add it to `qol.json`, set `"enabled": true`, and restart the game:
+
+```json
+{
+  "standstill": {
+    "enabled": true,
+    "toggle_key": "H",
+    "hold_horizontal": true,
+    "stay_on_across_ships": false,
+    "max_tilt_degrees": 45.0,
+    "max_thrust_fraction": 1.0,
+    "input_speed": 50.0,
+    "kp": 1.0,
+    "ki": 0.4,
+    "kd": 0.0,
+    "gravity": 9.82,
+    "integral_limit": 20.0
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Installs the standstill hook. |
+| `toggle_key` | `"H"` | Toggles standstill in battle. |
+| `hold_horizontal` | `true` | Also drives horizontal velocity to zero. Needs a gimballed engine. |
+| `stay_on_across_ships` | `false` | With `false`, a new battle or ship switch turns standstill off until the toggle is pressed again. |
+| `max_tilt_degrees` | `45.0` | Largest lean of the commanded thrust. It also limits how fast `A/D` can move the ship. |
+| `max_thrust_fraction` | `1.0` | Largest thrust fraction the controller may ask for. |
+| `input_speed` | `50.0` | Target speed for a full `W/A/S/D` input, in game units per second. `0` disables additive input and ignores the keys; a negative value inverts them. |
+| `kp` | `1.0` | Velocity error to acceleration gain. |
+| `ki` | `0.4` | Velocity integral gain. |
+| `kd` | `0.0` | Velocity derivative gain; usually not needed. |
+| `gravity` | `9.82` | Gravity the hover feed-forward cancels. |
+| `integral_limit` | `20.0` | Largest length of the velocity integral vector. |
+| `verbose_logging` | `false` | Logs one `STANDSTILL` line every half second while active. |
+
+The ship needs engines, and its thrust-to-weight ratio must be above 1 to hover.
+Sustained hover near full thrust overheats the engines; a ratio of about 1.4 or more can hover indefinitely.
+The controller holds velocity, not a position target: it stops the ship where it is and does not fly back.
 
 ## Aircraft settings
 
