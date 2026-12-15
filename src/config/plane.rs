@@ -15,6 +15,11 @@ pub struct ConfigPlane {
     ///
     /// The value must be greater than zero. The default is `30.0`.
     pub health: f32,
+    /// Maximum turn rate in radians per second, independent of linear speed.
+    ///
+    /// `null` or an omitted field keeps the game's vanilla maneuverability calculation.
+    /// The value must be finite and not negative.
+    pub agility: Option<f32>,
     /// Loadouts available to this aircraft.
     pub loadouts: Vec<ConfigLoadout>,
 }
@@ -23,6 +28,7 @@ impl Default for ConfigPlane {
     fn default() -> Self {
         Self {
             health: DEFAULT_PLANE_HEALTH,
+            agility: None,
             loadouts: Vec::new(),
         }
     }
@@ -48,13 +54,23 @@ impl<'de> Deserialize<'de> for ConfigPlane {
             Current {
                 #[serde(default = "default_plane_health")]
                 health: f32,
+                #[serde(default)]
+                agility: Option<f32>,
                 loadouts: Vec<ConfigLoadout>,
             },
             Legacy(Vec<ConfigLoadout>),
         }
 
         match Wire::deserialize(deserializer)? {
-            Wire::Current { health, loadouts } => Ok(Self { health, loadouts }),
+            Wire::Current {
+                health,
+                agility,
+                loadouts,
+            } => Ok(Self {
+                health,
+                agility,
+                loadouts,
+            }),
             Wire::Legacy(loadouts) => Ok(loadouts.into()),
         }
     }
@@ -73,14 +89,17 @@ mod tests {
         let plane: ConfigPlane = serde_json::from_str("[]").unwrap();
 
         assert_eq!(plane.health, DEFAULT_PLANE_HEALTH);
+        assert_eq!(plane.agility, None);
         assert!(plane.loadouts.is_empty());
     }
 
     #[test]
     fn deserializes_current_plane_settings() {
-        let plane: ConfigPlane = serde_json::from_str(r#"{"health":45.0,"loadouts":[]}"#).unwrap();
+        let plane: ConfigPlane =
+            serde_json::from_str(r#"{"health":45.0,"agility":1.25,"loadouts":[]}"#).unwrap();
 
         assert_eq!(plane.health, 45.0);
+        assert_eq!(plane.agility, Some(1.25));
         assert!(plane.loadouts.is_empty());
     }
 
@@ -90,7 +109,27 @@ mod tests {
         let serialized = serde_json::to_value(&plane).unwrap();
 
         assert_eq!(plane.health, DEFAULT_PLANE_HEALTH);
+        assert_eq!(plane.agility, None);
         assert_eq!(serialized["health"], DEFAULT_PLANE_HEALTH);
+        assert!(serialized["agility"].is_null());
         assert!(serialized["loadouts"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn accepts_null_agility_as_vanilla() {
+        let plane: ConfigPlane =
+            serde_json::from_str(r#"{"health":45.0,"agility":null,"loadouts":[]}"#).unwrap();
+
+        assert_eq!(plane.agility, None);
+    }
+
+    #[test]
+    fn generated_plane_entries_write_null_agility() {
+        let plane = ConfigPlane::from(Vec::new());
+        let serialized = serde_json::to_value(&plane).unwrap();
+
+        assert!(serialized
+            .get("agility")
+            .is_some_and(serde_json::Value::is_null));
     }
 }

@@ -4,7 +4,16 @@
 /// the verified native layout while leaving the remaining fields uninterpreted.
 #[repr(C, align(8))]
 pub struct AircraftLogic {
-    _unknown_000: [u8; 0xa0],
+    _unknown_000: [u8; 0x64],
+
+    /// Nominal flight speed, copied from the part's `m_launched_speed`.
+    pub base_speed: f32,
+    /// Current speed command, ramped toward [`Self::target_speed`].
+    pub ramped_speed: f32,
+    /// Target speed command after applying the aircraft's flight mode.
+    pub target_speed: f32,
+
+    _unknown_070: [u8; 0x30],
 
     /// Time in seconds used to reload the aircraft gun.
     pub gun_reload_time: f32,
@@ -27,6 +36,9 @@ pub struct AircraftLogic {
 }
 
 const _: () = {
+    assert!(std::mem::offset_of!(AircraftLogic, base_speed) == 0x64);
+    assert!(std::mem::offset_of!(AircraftLogic, ramped_speed) == 0x68);
+    assert!(std::mem::offset_of!(AircraftLogic, target_speed) == 0x6c);
     assert!(std::mem::offset_of!(AircraftLogic, gun_reload_time) == 0xa0);
     assert!(std::mem::offset_of!(AircraftLogic, gun_rate) == 0xa8);
     assert!(std::mem::offset_of!(AircraftLogic, gun_load) == 0xac);
