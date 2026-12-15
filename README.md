@@ -137,6 +137,7 @@ Each entry in `planes` can set the aircraft's health and available loadouts. The
   "planes": {
     "CRAFT_T7": {
       "health": 45.0,
+      "agility": null,
       "loadouts": [
         {
           "oid": "LOADOUT_T7_GUN57_K13",
@@ -155,7 +156,12 @@ Each entry in `planes` can set the aircraft's health and available loadouts. The
 
 `health` sets both current and maximum health whenever that aircraft launches. It must be greater than zero; missing or invalid values use the game's normal `30.0` health.
 
-Older configurations that store each plane as a loadout array are still accepted and use `30.0` health automatically.
+`agility` (Steam 1.163 only) overrides the aircraft's maximum turn rate in radians per second, independent of its linear speed.
+`null` or an omitted field keeps the game's vanilla maneuverability calculation.
+The value must be finite and not negative; invalid values keep the vanilla calculation.
+The plane still turns at full rate in the direction it wants to go, and its turn radius follows from its speed and this rate.
+
+Older configurations that store each plane as a loadout array are still accepted and use `30.0` health and vanilla agility automatically.
 
 ### Aircraft gun ammo
 

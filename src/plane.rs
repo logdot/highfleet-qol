@@ -62,6 +62,22 @@ pub unsafe fn patch_planes(planes: &HashMap<EscadraString, ConfigPlane>) {
             .collect(),
     );
 
+    #[cfg(not(feature = "1_151"))]
+    crate::plane_agility::install_plane_agility(
+        planes
+            .iter()
+            .filter_map(|(plane_name, plane)| {
+                plane
+                    .agility
+                    .map(|agility| (plane_name.get_string().to_owned(), agility))
+            })
+            .collect(),
+    );
+    #[cfg(feature = "1_151")]
+    if planes.values().any(|plane| plane.agility.is_some()) {
+        log::warn!("Aircraft agility is not available on 1.151, leaving it vanilla");
+    }
+
     // Load all loadouts from config and keep the custom gun selection outside the game ABI.
     let mut new_loadouts = TllContainer::<EscadraString, GameLoadout>::new();
     let mut gun_ammo_by_oid = HashMap::<String, Option<String>>::new();
