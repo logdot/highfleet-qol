@@ -19,7 +19,6 @@ pub struct ConfigPlane {
     ///
     /// `null` or an omitted field keeps the game's vanilla maneuverability calculation.
     /// The value must be finite and not negative.
-    /// Only Steam 1.163 uses this setting.
     pub agility: Option<f32>,
     /// Loadouts available to this aircraft.
     pub loadouts: Vec<ConfigLoadout>,

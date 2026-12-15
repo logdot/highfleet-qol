@@ -156,7 +156,7 @@ Each entry in `planes` can set the aircraft's health and available loadouts. The
 
 `health` sets both current and maximum health whenever that aircraft launches. It must be greater than zero; missing or invalid values use the game's normal `30.0` health.
 
-`agility` (Steam 1.163 only) overrides the aircraft's maximum turn rate in radians per second, independent of its linear speed.
+`agility` overrides the aircraft's maximum turn rate in radians per second, independent of its linear speed.
 `null` or an omitted field keeps the game's vanilla maneuverability calculation.
 The value must be finite and not negative; invalid values keep the vanilla calculation.
 The plane still turns at full rate in the direction it wants to go, and its turn radius follows from its speed and this rate.

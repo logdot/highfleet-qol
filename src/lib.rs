@@ -28,7 +28,6 @@ mod kaz_overlay;
 mod part_menus;
 mod parts;
 mod plane;
-#[cfg(not(feature = "1_151"))]
 mod plane_agility;
 mod plane_guns;
 mod plane_health;
@@ -217,7 +216,6 @@ unsafe extern "C" fn init() -> bool {
     plane::patch_planes(&config.planes);
     prepare_patch!(plane_guns::patch_plane_guns(&mut patch_session));
     prepare_patch!(plane_health::patch_plane_health(&mut patch_session));
-    #[cfg(not(feature = "1_151"))]
     prepare_patch!(plane_agility::patch_plane_agility(&mut patch_session));
 
     #[cfg(not(feature = "1_151"))]

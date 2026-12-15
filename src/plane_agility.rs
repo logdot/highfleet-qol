@@ -1,9 +1,10 @@
 //! Overrides each aircraft's maneuverability with a configured maximum turn rate.
 //!
-//! The game computes the turning force inside `Aircraft_ApplyFlightForces` (`0x140009DB0`).
-//! At the linear-impulse call (`0x14000A2A3`) the perpendicular component of the impulse is
-//! rescaled so the plane's maximum turn rate equals its configured `agility` in radians per
-//! second, independent of linear speed.
+//! The game computes the turning force inside `Aircraft_ApplyFlightForces`
+//! (`0x140009DB0` on 1.163, `0x140009800` on 1.151).
+//! At the linear-impulse call the perpendicular component of the impulse is rescaled so the
+//! plane's maximum turn rate equals its configured `agility` in radians per second, independent
+//! of linear speed.
 //! The parallel component, speed bleed, dive bonus and speed ramp stay vanilla.
 //! The hook also runs inside the AI's two-second trajectory rollouts, so avoidance sees the same
 //! handling.
@@ -12,26 +13,49 @@
 
 use std::{collections::HashMap, sync::OnceLock};
 
-use highfleet::{
-    general::CVec,
-    v1_163::{AircraftLogic, Body, PartStats},
-};
+use highfleet::general::CVec;
+#[cfg(feature = "1_151")]
+use highfleet::general::EscadraString;
+#[cfg(feature = "1_151")]
+use highfleet::v1_151::Body;
+#[cfg(not(feature = "1_151"))]
+use highfleet::v1_163::{Body, PartStats};
 use patchy::{
     CallBridge, DetourSite, FlagPolicy, KeepReturn, PatchSession, Result, StackAlignment,
     Trampoline,
 };
 
-use crate::frame_time;
+use crate::{frame_time, structs::aircraft_logic::AircraftLogic};
 
 /// `CALL qword ptr [RAX+0x190]` to the body's linear-impulse method inside
 /// `Aircraft_ApplyFlightForces`.
+#[cfg(not(feature = "1_151"))]
 const HOOK_ADDRESS: usize = 0x14000a2a3;
+/// `CALL qword ptr [RAX+0x188]` to the body's linear-impulse method inside
+/// `Aircraft_ApplyFlightForces`.
+#[cfg(feature = "1_151")]
+const HOOK_ADDRESS: usize = 0x140009cf3;
 
-/// The overwritten `CALL [RAX+0x190]` instruction, six bytes with no RIP-relative operand.
+/// The overwritten call instruction, six bytes with no RIP-relative operand.
 const HOOK_SIZE: usize = 6;
 
 /// `StatListBase`, the live `CVec<*mut PartStats>` indexed by `Body::part_index`.
+#[cfg(not(feature = "1_151"))]
 const STAT_LIST_BASE: usize = 0x143a33bf0;
+/// `ShipParts`, the live `CVec<*mut ShipPart>` indexed by `Body::part_index`.
+#[cfg(feature = "1_151")]
+const STAT_LIST_BASE: usize = 0x14395a700;
+
+/// The 1.151 `ShipPart` record at the `m_oid` field offset.
+#[cfg(feature = "1_151")]
+#[repr(C)]
+struct PartStats {
+    _prefix: [u8; 0x48],
+    oid: EscadraString,
+}
+
+#[cfg(feature = "1_151")]
+const _: () = assert!(std::mem::offset_of!(PartStats, oid) == 0x48);
 
 /// `Aircraft_ApplyFlightForces` clamps the steering lead to 10 degrees in active flight.
 #[cfg(test)]
@@ -178,7 +202,7 @@ fn trampoline(site: DetourSite) -> Result<Trampoline> {
         });
     }
 
-    // SAFETY: the original CALL [RAX+0x190] has no position-dependent operand.
+    // SAFETY: the original indirect call has no position-dependent operand.
     unsafe { site.replay_verbatim(&mut code) };
     site.resume(&mut code);
     Ok(code)
