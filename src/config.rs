@@ -19,7 +19,7 @@ mod speed;
 
 pub use elevation_rules::ElevationRules;
 pub use loadout::{ConfigItemMunition, ConfigLoadout};
-pub use part_menus::{PartMenuConfig, PartMenuPart, PartMenuResource};
+pub use part_menus::{PartMenuConfig, PartMenuResource};
 pub use plane::{ConfigPlane, DEFAULT_PLANE_HEALTH};
 pub use refuel::RefuelConfig;
 pub use speed::{SpeedConfig, SpeedCurve, SpeedPreset};
@@ -176,11 +176,12 @@ pub struct ShopsConfig {
     /// Multiple rules are useful when it should have different chances or quantities in different city types.
     #[serde(deserialize_with = "deserialize_shop_parts")]
     pub shop_parts: HashMap<String, Vec<ShopPart>>,
-    /// Part menus to add to city shops and the shipworks.
+    /// Part menus to add to city shops and the player inventory.
     ///
     /// Each entry is a bar (an `m_oid` with stats) plus the parts it offers.
-    /// A menu with a vanilla bar oid (`ITEM_HULL`, `ITEM_ARMOR`, `ITEM_FUEL`, `ITEM_AMMO` or `ITEM_LEG`) adds its parts to that existing menu.
+    /// A vanilla resource bar oid (`ITEM_HULL`, `ITEM_ARMOR`, `ITEM_FUEL`, `ITEM_AMMO` or `ITEM_LEG`) extends that existing bar, adding the configured parts to its flyout.
     /// Every other bar oid becomes a new part menu with its own stock.
+    /// Steam 1.163 only.
     pub part_menus: Vec<PartMenuConfig>,
 }
 
@@ -553,10 +554,7 @@ mod tests {
 
         assert_eq!(shops.part_menus.len(), 1);
         assert_eq!(shops.part_menus[0].bar, "ITEM_PAPERS");
-        assert_eq!(
-            shops.part_menus[0].parts[0].oid_and_cost(),
-            ("MDL_QUARTERS_01", None)
-        );
+        assert_eq!(shops.part_menus[0].parts, ["MDL_QUARTERS_01"]);
     }
 
     #[test]

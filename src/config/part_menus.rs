@@ -1,33 +1,28 @@
 //! Settings for the `part_menus` section of `shops.json`.
 
-use std::num::NonZeroU32;
-
 use serde::{de::Deserializer, Deserialize, Serialize};
 
 use super::{OneOrMany, ShopPart};
 
-/// One custom part menu: a shop bar (and optional shipworks button) plus the parts it offers.
+/// One custom part menu: a city shop bar plus the parts it offers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartMenuConfig {
-    /// `m_oid` of the shop bar / constructor button.
+    /// `m_oid` of the shop bar.
     ///
     /// The oid must exist in `parts.seria` and have a record in `OL.seria`.
     /// That record supplies the icon and name.
-    /// A vanilla bar oid (`ITEM_HULL`, `ITEM_ARMOR`, `ITEM_FUEL`, `ITEM_AMMO` or `ITEM_LEG`) is rejected, because adding parts to a vanilla bar is not supported.
+    /// A vanilla resource bar oid (`ITEM_HULL`, `ITEM_ARMOR`, `ITEM_FUEL`, `ITEM_AMMO` or `ITEM_LEG`) extends that existing bar instead of creating a new one: the game's bar keeps its native stock and the flyout offers the vanilla library parts plus the configured parts.
     pub bar: String,
     /// Parts offered by the menu, in order.
     ///
-    /// A bare string costs one resource unit.
-    /// The object form accepts an explicit `cost`:
-    ///
-    /// ```json
-    /// "parts": ["MDL_QUARTERS_01", { "oid": "MDL_GENERATOR_01", "cost": 2 }]
-    /// ```
+    /// Each entry is a part `m_oid`.
+    /// The part's own `m_resources` entries in `OL.seria` decide what its purchase spends.
     #[serde(default)]
-    pub parts: Vec<PartMenuPart>,
+    pub parts: Vec<String>,
     /// Which resource the menu spends.
     ///
-    /// Omitted means a new custom resource.
+    /// For a new bar, omitted means a new custom resource.
+    /// For a vanilla resource bar, omitted (or `"custom"`) uses that bar's own vanilla resource.
     /// `"none"` disables resource gating (the parts cost money only).
     /// `"custom"` forces a new custom resource.
     /// `"hull"`, `"armor"`, `"fuel"`, `"ammo"`, `"leg"` or the matching numeric id (`10`, `20`, `30`, `40`, `50`) name a vanilla resource, and the purchase spends that vanilla bar's stock instead of this menu's bar.
@@ -39,38 +34,9 @@ pub struct PartMenuConfig {
     /// Every field is a [`ShopPart`] field, with the same meaning and the same defaults.
     /// The first rule whose `city_types` matches the current city is used; an empty list matches every city type.
     /// For a new bar `min_parts`/`max_parts` are its starting stock and `probability` decides whether it appears.
+    /// For a vanilla bar `probability` and `city_types` decide whether the configured parts are added in that city; its stock stays the game's native bar stock.
     #[serde(default, deserialize_with = "deserialize_rules")]
     pub rules: Vec<ShopPart>,
-}
-
-/// One part inside a [`PartMenuConfig`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum PartMenuPart {
-    /// A part id.
-    ///
-    /// A bare part id costs one resource unit.
-    Name(String),
-    /// A part id with an explicit resource cost.
-    Detailed {
-        /// Part id (`m_oid` in `parts.seria`).
-        oid: String,
-        /// Resource units one copy costs.
-        /// It must be at least 1.
-        #[serde(default = "default_menu_cost")]
-        cost: NonZeroU32,
-    },
-}
-
-impl PartMenuPart {
-    /// Returns the part id and its explicit resource cost, if one was given.
-    #[must_use]
-    pub fn oid_and_cost(&self) -> (&str, Option<NonZeroU32>) {
-        match self {
-            Self::Name(oid) => (oid, None),
-            Self::Detailed { oid, cost } => (oid, Some(*cost)),
-        }
-    }
 }
 
 /// The resource a [`PartMenuConfig`] spends.
@@ -137,20 +103,16 @@ where
     Ok(raw.map_or_else(Vec::new, OneOrMany::into_vec))
 }
 
-fn default_menu_cost() -> NonZeroU32 {
-    NonZeroU32::new(1).expect("1 is nonzero")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn names_costs_resources_and_single_or_multiple_rules_are_read() {
+    fn names_resources_and_single_or_multiple_rules_are_read() {
         let config: PartMenuConfig = serde_json::from_str(
             r#"{
                 "bar": "ITEM_PAPERS",
-                "parts": ["MDL_QUARTERS_01", { "oid": "MDL_GENERATOR_01", "cost": 2 }],
+                "parts": ["MDL_QUARTERS_01", "MDL_GENERATOR_01"],
                 "resource": "custom",
                 "rules": { "probability": 0.5, "min_parts": 4, "max_parts": 12, "city_types": [3] }
             }"#,
@@ -158,12 +120,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(config.bar, "ITEM_PAPERS");
-        assert_eq!(config.parts.len(), 2);
-        assert_eq!(config.parts[0].oid_and_cost(), ("MDL_QUARTERS_01", None));
-        assert_eq!(
-            config.parts[1].oid_and_cost(),
-            ("MDL_GENERATOR_01", NonZeroU32::new(2))
-        );
+        assert_eq!(config.parts, ["MDL_QUARTERS_01", "MDL_GENERATOR_01"]);
         assert_eq!(config.resource, Some(PartMenuResource::Custom));
         assert_eq!(config.rules.len(), 1);
         assert_eq!(config.rules[0].probability, 0.5);

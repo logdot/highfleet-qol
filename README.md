@@ -175,6 +175,7 @@ The selected definition must be an aircraft-gun ammo (`reticle` 4) with a positi
 
 City shops normally sell resource parts through five bars (`Hull`, `Armor`, `Fuel`, `Ammo`, `Leg`), and every part without a resource gets its own row.
 A part menu is a bar of your own that appears in a matching city shop with a stock count and opens a flyout with the parts you configure, so those parts no longer clutter the shop row.
+A menu can also extend one of the vanilla resource bars, adding configured parts to its flyout while keeping the game's bar and its stock.
 Part menus target Steam 1.163.
 Configure them under `part_menus` in `Modloader/config/qol/shops.json`, alongside `enable_shop_parts` and `shop_parts`:
 
@@ -185,7 +186,7 @@ Configure them under `part_menus` in `Modloader/config/qol/shops.json`, alongsid
     "parts": [
       "MDL_QUARTERS_01",
       "MDL_QUARTERS_02",
-      { "oid": "MDL_GENERATOR_01", "cost": 2 }
+      "MDL_GENERATOR_01"
     ],
     "resource": "custom",
     "rules": [
@@ -198,40 +199,57 @@ Configure them under `part_menus` in `Modloader/config/qol/shops.json`, alongsid
 
 * `bar` is the `m_oid` of the shop bar.
   It must exist in `parts.seria` and have a record in `OL.seria`, which gives it its icon and name.
-  A vanilla bar oid (`ITEM_HULL`, `ITEM_ARMOR`, `ITEM_FUEL`, `ITEM_AMMO` or `ITEM_LEG`) cannot be extended.
-* `parts` are the parts offered by the menu, in order.
-  A bare string costs one resource unit.
-  The object form sets an explicit `cost`.
+  A vanilla resource bar oid (`ITEM_HULL`, `ITEM_ARMOR`, `ITEM_FUEL`, `ITEM_AMMO` or `ITEM_LEG`) extends that existing bar: the game's bar keeps its native stock, and its flyout shows the vanilla library parts followed by the configured parts.
+  For a vanilla bar, `rules` use `probability` and `city_types` to decide whether the extra parts are added in that city; `min_parts`/`max_parts` are ignored because the bar keeps its native stock.
+  A configured part that is already in the vanilla library is skipped.
+* `parts` are the part oids offered by the menu, in order.
+  A part's own `m_resources` entries in `OL.seria` decide what its purchase spends: the first entry names the resource and the number of entries is the cost.
 * `resource` selects what the menu spends:
-  * omitted: a new custom resource;
-  * `"custom"`: a new custom resource, independent of hull/armor/fuel/ammo/leg;
+  * omitted: a new custom resource (resource kind `61`, `62`, and so on in menu order); for a vanilla bar, its own vanilla resource instead;
+  * `"custom"`: a new custom resource, independent of hull/armor/fuel/ammo/leg; for a vanilla bar, its own vanilla resource instead;
   * `"hull"`, `"armor"`, `"fuel"`, `"ammo"`, `"leg"` or `10`/`20`/`30`/`40`/`50`: the matching vanilla resource name and icon;
     the purchase spends that vanilla bar's stock (the shop's `Hull` bar, for example), not this menu's bar stock;
   * a number in `61` to `98`: that specific custom resource id;
-  * `"none"`: no resource gating, so the parts cost money only.
+  * `"none"`: no resource of its own; the menu leaves `OL.seria` alone and its parts follow their own `m_resources`.
 * `rules` is one rule or an array.
   The fields are the same as a `shop_parts` rule.
   The first rule whose `city_types` matches the current city is used, and an empty list matches every city type.
   `probability` decides whether the menu appears, and `min_parts`/`max_parts` are its starting stock.
   An omitted `rules` means one rule with probability 1 and stock 1.
 
-Each resource unit is one use of the bar: with stock 20 and a part that costs 2, that part can be bought ten times.
+New custom resource bars use resource kind `61` for the first new custom resource, `62` for the second, and so on (`61 + n` in menu order, skipping explicit ids).
+Explicit ids in `61` to `98` are reserved and skipped by the automatic allocation.
+Put that resource kind in each configured part's `m_resources` in `Libraries/OL.seria`: for the first new custom resource, one `m_resources=61` line costs one unit and two `m_resources=61` lines cost two units of resource kind `61`.
+Edit `Libraries/OL.seria` while the game is closed, because the game writes its live `Stats` table back to `OL.seria` when it exits.
+
+QoL leaves every part's `m_resources` alone: the `OL.seria` data is authoritative.
+For a part to consume the menu's resource, add the menu's resource kind to the part's `m_resources` once per unit it costs.
+QoL names custom resource ids after the game loads its libraries (resource `61` becomes the bar oid `ITEM_PAPERS`) and logs each listed part's native `m_resources`; it warns when a gated menu's part has no `m_resources` matching the menu resource id.
+If the same part oid is listed by more than one QoL menu, its `OL.seria` `m_resources` still decides what it spends and QoL logs a warning.
+
+A part with native `m_resources` is a native resource blueprint, like a hull or armor part.
+Its flyout entry shows its cost as `N PARTS`, where `N` is the number of `m_resources` entries.
+Buying it consumes `N` units from the shop bar named by that resource and adds those `N` resource units to the player's cargo hold; the blueprint stays in the flyout.
+Build the physical part in the shipworks editor from its normal category, which spends those resource units from the cargo hold; removing the part from a ship returns them.
+A part with no `m_resources` is a plain money-priced part: its flyout entry shows no resource cost and buying it adds the part itself to the cargo hold.
+Each resource unit is one use of the bar: with stock 20 and a part that costs 2, the bar has enough stock for ten purchases.
 The game's own purchase path is used, so the stock, the money price and the "not enough stock" refusal all behave like a vanilla bar.
 A bar bought into the player's inventory keeps its menu there and is a resource body, not a ship part: dragging it onto a ship is refused, and it is meant to be used as a stock counter from the shop or inventory list.
 
-The same menu can appear in the shipworks editor.
-The editor row is built from `Libraries/constructor.seria`, so add a body with the menu's bar oid to that file (any existing `ITEM_*` entry can be copied and renamed).
-Hovering that button opens the menu, and clicking it does not attach it.
-City shops need no such edit: the bar is injected into every matching city automatically.
+Shift+LMB on a placed part buys its replacement through the same libraries, including QoL's part-menu libraries, so parts using a custom resource bar spend that bar's stock.
 
 For a new bar use an oid that has a body prototype in `parts.seria`, not just a stats record in `OL.seria`, and a price of 0.
 `ITEM_PAPERS` is a working example, while `MDL_BLOCK4X4_01` is not because it only has stats.
 Prefer an oid that appears once in `parts.seria`: a repeated oid makes `DefinePart` clone the first match, which may be a variant the placement code rejects.
 A part with a non-zero price charges that price per resource unit.
 
-`ShipworksExtended` hooks the same `BottomMenu_`/`ClickFunc` call sites for its own custom menus.
-Whichever mod loads first owns those hooks (`highfleet_qol.dll` sorts before `ShipworksExtended.dll`, so QOL wins), and the other mod logs that its hook could not be installed.
-Configure the menus in one place; `ShipworksExtended`'s editor palette loader is independent and keeps working.
+QoL part menus apply to city shops and the player inventory only.
+The shipworks editor's custom menus are configured separately in `Shipworks.json` by `hf_shipworks_extended`.
+Both mods can use the same bar oid: `hf_shipworks_extended` handles the constructor screen and QoL handles city shops.
+
+QoL owns the shared GUI hook host used for the flyout and click handling.
+If another mod already provides that shared GUI host (for example mxtrnhf's split highfleet-allies ACES, CCU or Ally DLLs), QoL skips its own host installation and disables part menus for that session.
+
 
 
 

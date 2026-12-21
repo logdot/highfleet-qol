@@ -20,6 +20,8 @@ mod elevation_rules;
 mod enemy_laser_warning;
 mod flare_crash;
 mod frame_time;
+#[cfg(not(feature = "1_151"))]
+mod gui_hooks;
 mod guns;
 #[cfg(not(feature = "1_151"))]
 mod intro;
@@ -230,6 +232,18 @@ unsafe extern "C" fn init() -> bool {
     #[cfg(feature = "1_151")]
     let part_menus: &[crate::config::PartMenuConfig] = &[];
 
+    // The shared GUI host is owned by QoL. An existing host (for example mxtrnhf's split
+    // highfleet-allies mods) makes this skip QoL's own host installation.
+    #[cfg(not(feature = "1_151"))]
+    {
+        let hover: Option<gui_hooks::HoverFn> = if part_menus.is_empty() {
+            None
+        } else {
+            Some(part_menus::hover as gui_hooks::HoverFn)
+        };
+        prepare_patch!(gui_hooks::prepare(&mut patch_session, hover));
+    }
+
     if shops.enable_shop_parts || !part_menus.is_empty() {
         prepare_patch!(parts::patch_custom_parts(
             &mut patch_session,
@@ -240,7 +254,7 @@ unsafe extern "C" fn init() -> bool {
             log::info!("Custom parts enabled");
         }
         if !part_menus.is_empty() {
-            log::info!("Part menus enabled");
+            log::info!("Part menus configured");
         }
     } else {
         log::info!("Custom parts disabled");
@@ -280,6 +294,12 @@ unsafe extern "C" fn init() -> bool {
 
     if let Err(error) = patch_session.install_permanently() {
         log::error!("Unable to install prepared patches: {error}");
+        return false;
+    }
+
+    #[cfg(not(feature = "1_151"))]
+    if let Err(error) = gui_hooks::activate() {
+        log::error!("Unable to activate part menu hooks: {error}");
         return false;
     }
 
