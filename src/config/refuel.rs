@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// Settings for the `refuel` section of `qol.json`.
+/// Settings for the `refuel` section of `misc.json`.
 ///
 /// Fleets docked at a station take `min(free tank space, time * rate, station stock)` of fuel
 /// each frame. These multipliers scale the rate, so a very large value just means "fill up

@@ -1,4 +1,4 @@
-//! Settings for the `part_menus` section of `qol.json`.
+//! Settings for the `part_menus` section of `shops.json`.
 
 use std::num::NonZeroU32;
 

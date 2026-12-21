@@ -16,7 +16,7 @@ pub enum SpeedPreset {
     Custom,
 }
 
-/// Settings for the `speed` section of `qol.json`.
+/// Settings for the `speed` section of `misc.json`.
 ///
 /// The cruise speed on the map is `coefficient * max(TWR - subtract, 0) ^ exponent` in m/s;
 /// the ship editor shows it in km/h (m/s times 3.6). Steam 1.163 uses

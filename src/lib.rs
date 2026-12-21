@@ -51,6 +51,9 @@ const TARGET_BUILD: &str = if cfg!(feature = "1_151") {
 // QoL uses absolute game addresses, regardless of the version reported by the loader.
 const IMAGE_BASE: usize = 0x140000000;
 
+/// Folder holding the split QOL configuration files.
+const CONFIG_DIR: &str = "Modloader/config/qol";
+
 /// Game CRT `malloc` IAT thunk, used as the allocator for `highfleet-rs` native containers.
 #[cfg(feature = "1_151")]
 const GAME_MALLOC: usize = 0x14030b696;
@@ -91,7 +94,7 @@ unsafe extern "C" fn init() -> bool {
         return false;
     }
 
-    let config = Config::load("Modloader/config/qol.json");
+    let config = Config::load(CONFIG_DIR);
     let config = match config {
         Ok(c) => c,
         Err(e) => {
@@ -100,22 +103,28 @@ unsafe extern "C" fn init() -> bool {
             let conf = Config::default();
 
             // Check if default config exists
-            if std::path::Path::new("Modloader/config/qol.json").exists() {
+            if std::path::Path::new(CONFIG_DIR).exists() {
                 log::error!(
-                    "Config file exists but failed to load. Please check the file for errors."
+                    "Config folder exists but failed to load. Please check the files for errors."
                 );
             } else {
                 // Save the default config
-                if let Err(e) = conf.save("Modloader/config/qol.json") {
+                if let Err(e) = conf.save(CONFIG_DIR) {
                     log::error!("Failed to save default config: {}", e);
                 } else {
-                    log::info!("Default config saved to Modloader/config/qol.json");
+                    log::info!("Default config saved to {}", CONFIG_DIR);
                 }
             }
 
             conf
         }
     };
+    let crate::config::Config {
+        toggles,
+        aircraft,
+        shops,
+        misc,
+    } = config;
 
     let mut patch_session = match patchy::PatchSession::new() {
         Ok(session) => session,
@@ -134,59 +143,59 @@ unsafe extern "C" fn init() -> bool {
         };
     }
 
-    if config.enable_flare_crash_fix {
+    if toggles.enable_flare_crash_fix {
         prepare_patch!(flare_crash::patch_flare_crash(&mut patch_session));
     } else {
         log::info!("Flare crash fix disabled");
     }
 
-    if config.enable_antitilt_fps_fix {
+    if toggles.enable_antitilt_fps_fix {
         prepare_patch!(frame_time::antitilt::patch_antitilt(&mut patch_session));
     } else {
         log::info!("Anti-tilt frame-time scaling disabled");
     }
 
-    if !config.enable_g_force_blackout {
+    if !toggles.enable_g_force_blackout {
         prepare_patch!(frame_time::blackout::patch_blackout_off(&mut patch_session));
-    } else if config.enable_blackout_fps_fix {
+    } else if toggles.enable_blackout_fps_fix {
         prepare_patch!(frame_time::blackout::patch_blackout(&mut patch_session));
     } else {
         log::info!("G-force blackout frame-time scaling disabled");
     }
 
-    if config.enable_anti_wobble {
+    if toggles.enable_anti_wobble {
         prepare_patch!(dumpable::dumpable(&mut patch_session));
         log::info!("Anti-wobble enabled");
     } else {
         log::info!("Anti-wobble disabled");
     }
 
-    if config.enable_arcade_zoom {
+    if toggles.enable_arcade_zoom {
         prepare_patch!(zoom::patch_zoom(
             &mut patch_session,
-            config.min_zoom_level as u32,
-            config.max_zoom_level as u32
+            toggles.min_zoom_level as u32,
+            toggles.max_zoom_level as u32
         ));
         log::info!(
             "Arcade zoom enabled (min zoom level {}, max zoom level {})",
-            config.min_zoom_level,
-            config.max_zoom_level
+            toggles.min_zoom_level,
+            toggles.max_zoom_level
         );
 
-        if config.zoom_levels.len() < 5 {
+        if toggles.zoom_levels.len() < 5 {
             log::warn!("The game by default specifies 5 zoom levels. If you specify less, the game may be unstable.");
         }
 
-        if config.zoom_levels.len() < config.max_zoom_level as usize {
+        if toggles.zoom_levels.len() < toggles.max_zoom_level as usize {
             log::warn!("You have specified more max zoom levels than you have zoom levels. This may cause instability.");
         }
 
-        prepare_patch!(zoom::patch_levels(&mut patch_session, config.zoom_levels));
+        prepare_patch!(zoom::patch_levels(&mut patch_session, toggles.zoom_levels));
     } else {
         log::info!("Arcade zoom disabled");
     }
 
-    if config.enable_unblocked_guns {
+    if toggles.enable_unblocked_guns {
         prepare_patch!(guns::patch_sector_blocking(&mut patch_session));
         log::info!("Unblocked guns enabled");
     } else {
@@ -194,40 +203,40 @@ unsafe extern "C" fn init() -> bool {
         log::info!("Gun blocking enabled");
     }
 
-    if config.enable_reduced_shake {
+    if toggles.enable_reduced_shake {
         prepare_patch!(shake::patch_shake(&mut patch_session));
         log::info!("Reduced shake enabled");
     } else {
         log::info!("Reduced shake disabled");
     }
 
-    if config.enable_unblocked_ttl {
+    if toggles.enable_unblocked_ttl {
         prepare_patch!(ttl::patch_ttl(&mut patch_session));
         log::info!("Unblocked TTL enabled");
     } else {
         log::info!("Unblocked TTL disabled");
     }
 
-    if !config.show_kaz_overlay {
+    if !toggles.show_kaz_overlay {
         prepare_patch!(kaz_overlay::prepare(&mut patch_session));
     }
 
-    plane::patch_planes(&config.planes);
+    plane::patch_planes(&aircraft.planes);
     prepare_patch!(plane_guns::patch_plane_guns(&mut patch_session));
     prepare_patch!(plane_health::patch_plane_health(&mut patch_session));
 
     #[cfg(not(feature = "1_151"))]
-    let part_menus = config.part_menus.as_slice();
+    let part_menus = shops.part_menus.as_slice();
     #[cfg(feature = "1_151")]
     let part_menus: &[crate::config::PartMenuConfig] = &[];
 
-    if config.enable_shop_parts || !part_menus.is_empty() {
+    if shops.enable_shop_parts || !part_menus.is_empty() {
         prepare_patch!(parts::patch_custom_parts(
             &mut patch_session,
-            config::shop_parts_to_inject(config.enable_shop_parts, &config.shop_parts),
+            config::shop_parts_to_inject(shops.enable_shop_parts, &shops.shop_parts),
             part_menus
         ));
-        if config.enable_shop_parts {
+        if shops.enable_shop_parts {
             log::info!("Custom parts enabled");
         }
         if !part_menus.is_empty() {
@@ -245,27 +254,27 @@ unsafe extern "C" fn init() -> bool {
 
     prepare_patch!(sell_multiplier::patch_sell_multiplier(
         &mut patch_session,
-        config.sell_multiplier
+        misc.sell_multiplier
     ));
 
     #[cfg(not(feature = "1_151"))]
     {
-        if config.enable_intro {
+        if toggles.enable_intro {
             prepare_patch!(intro::prepare(&mut patch_session));
         }
-        if !config.enemy_laser_warning {
+        if !toggles.enemy_laser_warning {
             prepare_patch!(enemy_laser_warning::prepare(&mut patch_session));
         }
-        if !config.enemy_sound_warning {
+        if !toggles.enemy_sound_warning {
             prepare_patch!(enemy_laser_warning::prepare_sound_suppression(
                 &mut patch_session
             ));
         }
-        prepare_patch!(refuel::patch_refuel(&mut patch_session, &config.refuel));
-        prepare_patch!(speed::patch_speed(&mut patch_session, &config.speed));
+        prepare_patch!(refuel::patch_refuel(&mut patch_session, &misc.refuel));
+        prepare_patch!(speed::patch_speed(&mut patch_session, &misc.speed));
         prepare_patch!(elevation_rules::patch_elevation_rules(
             &mut patch_session,
-            config.elevation_rules
+            misc.elevation_rules
         ));
     }
 
