@@ -26,8 +26,14 @@ Your Highfleet folder should look like this:
 
 <img width="609" height="457" alt="Screenshot 2025-10-14 at 7 10 37 PM" src="https://github.com/user-attachments/assets/7dea0627-7021-4f3b-b369-ada27aea8c98" />
 
-When the mod first runs, it generates a default config file in `Modloader/config/qol.json`.
-This is what the file looks like by default:
+When the mod first runs, it generates default config files in `Modloader/config/qol/`:
+* `toggles.json`: the top-level boolean toggles and zoom settings.
+* `aircraft.json`: per-aircraft health and loadouts.
+* `shops.json`: `enable_shop_parts`, `shop_parts` and `part_menus`.
+* `misc.json`: `sell_multiplier`, `refuel`, `speed` and `elevation_rules`.
+
+If an older single `Modloader/config/qol.json` exists and the `qol` folder has no config files yet, QoL splits it into these four files on first launch and leaves the old file untouched.
+This is what `toggles.json` looks like by default:
 
 ```json
 {
@@ -42,9 +48,9 @@ This is what the file looks like by default:
   "enemy_laser_warning": true,
   "enemy_sound_warning": true,
   "show_kaz_overlay": true,
+  "enable_unblocked_ttl": false,
   "enable_arcade_zoom": true,
   "max_zoom_level": 5,
-
   "min_zoom_level": 3,
   "zoom_levels": [
     14.0,
@@ -71,7 +77,7 @@ The list of toggles is:
    For the full 1.151 KAZ, also edit `MDL_KAZ` in `OL.seria`.
    Set `m_mdl_sectors_type=3`, `m_mdl_sectors_threshold=0.5` and `m_mdl_sectors_shift=1`.
    The default `"vanilla"` and `"modern"` leave the 1.163 rules unchanged.
-7. Intro: On Steam 1.163, set `"enable_intro": true` in `qol.json` to restore the native startup logos.
+7. Intro: On Steam 1.163, set `"enable_intro": true` in `toggles.json` to restore the native startup logos.
    After the first second, a fresh key press or mouse click skips them.
    Remove the standalone hf_intro DLL before enabling this option.
 8. Pre-Fire Warnings (Steam 1.163 only): Set `"enemy_laser_warning": false` to hide gun pre-fire warning lines for both sides, including friendly and allied ships.
@@ -94,15 +100,15 @@ The list of toggles is:
 
 ## Refuel rate and speed curve (1.163 only)
 
-Two optional changes for the strategic map. Both **keep the game's own behaviour by default**, each has its own section in `qol.json`, and they only do anything on Steam 1.163 (on 1.151 they are ignored and a warning is logged).
+Two optional changes for the strategic map. Both **keep the game's own behaviour by default**, each has its own section in `misc.json`, and they only do anything on Steam 1.163 (on 1.151 they are ignored and a warning is logged).
 
 * **Refuel rate**: fleets take fuel from a station faster (or slower).
 * **Speed curve**: changes how fast a fleet cruises on the map for a given thrust-to-weight ratio (TWR) of its ships.
 
 ### Turning them on, step by step
 
-1. Start the game once with the mod installed. This creates `Modloader/config/qol.json` with a `refuel` and a `speed` section holding the game's own values. If your `qol.json` already existed from an older version, it is not rewritten: add the sections below by hand. A missing section simply means the game's own behaviour.
-2. Close the game, open `Modloader/config/qol.json` and change the numbers in the section you want (example below).
+1. Start the game once with the mod installed. This creates `Modloader/config/qol/misc.json` with a `refuel` and a `speed` section holding the game's own values. If your `misc.json` already existed from an older version, it is not rewritten: add the sections below by hand. A missing section simply means the game's own behaviour.
+2. Close the game, open `Modloader/config/qol/misc.json` and change the numbers in the section you want (example below).
 3. Start the game. Settings are read once at start-up, so restart after every change.
 4. Check `Modloader/logs/Highfleet_<date>.log`. A working setup logs lines like `Refuel rate patch prepared at 0x14011521f (200 -> 2000)` and `Speed curve patch prepared at 0x140080699 (50 * max(TWR - 0, 0) ^ 1)`. If a value is out of range the log says so and the game's own behaviour stays.
 5. Refuel: dock at a station with a part-empty tank and watch the fuel gauge. Speed: open a ship in the editor (or launch a fleet). The game caches each ship's speed, so reopen or edit the ship to see the new number.
@@ -130,7 +136,7 @@ If you used the standalone `refuel.dll` or `speed.dll` mods, remove them: both p
 
 ## Aircraft settings
 
-Each entry in `planes` can set the aircraft's health and available loadouts. The generated configuration contains the correct internal aircraft names to edit:
+Each entry in `planes` in `Modloader/config/qol/aircraft.json` can set the aircraft's health and available loadouts. The generated configuration contains the correct internal aircraft names to edit:
 
 ```json
 {
@@ -170,6 +176,7 @@ The selected definition must be an aircraft-gun ammo (`reticle` 4) with a positi
 City shops normally sell resource parts through five bars (`Hull`, `Armor`, `Fuel`, `Ammo`, `Leg`), and every part without a resource gets its own row.
 A part menu is a bar of your own that appears in a matching city shop with a stock count and opens a flyout with the parts you configure, so those parts no longer clutter the shop row.
 Part menus target Steam 1.163.
+Configure them under `part_menus` in `Modloader/config/qol/shops.json`, alongside `enable_shop_parts` and `shop_parts`:
 
 ```json
 "part_menus": [

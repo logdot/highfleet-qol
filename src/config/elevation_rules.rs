@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Which firing-arc rules the game uses, for [`Config::elevation_rules`](super::Config).
+/// Which firing-arc rules the game uses, for [`MiscConfig::elevation_rules`](super::MiscConfig).
 ///
 /// Elevation is the height level (`m_floor`) of a part.
 /// It affects which parts can block a gun's firing arc.

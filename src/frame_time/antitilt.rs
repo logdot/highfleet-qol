@@ -14,7 +14,7 @@
 //!
 //! The frame `dt` is [`frame_length`], which is `1 / CORE_FRAMERATE` times `CORE_TIMEWRAP`.
 //! Using it also keeps the anti-tilt consistent if the time wrap changes.
-//! Disabling `enable_antitilt_fps_fix` in `qol.json` leaves the game's own behaviour untouched and lets `hf_wish_tilt` apply the factor itself.
+//! Disabling `enable_antitilt_fps_fix` in `toggles.json` leaves the game's own behaviour untouched and lets `hf_wish_tilt` apply the factor itself.
 
 use patchy::{
     CallBridge, Condition, DetourSite, FlagPolicy, KeepReturn, PatchSession, Result,
