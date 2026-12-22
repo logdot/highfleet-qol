@@ -528,6 +528,8 @@ static PENDING: Mutex<Option<PendingAction>> = Mutex::new(None);
 static HOVER_AVAILABLE: AtomicBool = AtomicBool::new(false);
 /// True when an existing host or an incompatible hook made QoL skip the shared GUI host.
 static SKIPPED: AtomicBool = AtomicBool::new(false);
+/// True when QoL's own host dispatch will invoke the registered click callback.
+static WILL_DISPATCH_CLICKS: AtomicBool = AtomicBool::new(false);
 
 fn store_pending(action: PendingAction) -> Result<(), String> {
     let mut pending = PENDING
@@ -550,9 +552,11 @@ fn store_pending(action: PendingAction) -> Result<(), String> {
 pub(crate) unsafe fn prepare(
     session: &mut PatchSession,
     hover: Option<HoverFn>,
+    click: Option<unsafe extern "C" fn(usize, usize, usize, usize) -> bool>,
 ) -> Result<(), String> {
     HOVER_AVAILABLE.store(false, Ordering::Release);
     SKIPPED.store(false, Ordering::Release);
+    WILL_DISPATCH_CLICKS.store(false, Ordering::Release);
 
     if let Some(host) = find_host()? {
         let version = match host {
@@ -569,7 +573,7 @@ pub(crate) unsafe fn prepare(
 
     let callbacks = Callbacks {
         tick: noop_tick,
-        click: never_click,
+        click: click.unwrap_or(never_click),
         swap_mask: None,
     };
 
@@ -578,6 +582,7 @@ pub(crate) unsafe fn prepare(
         unsafe { stage_owner(session) }?;
         store_pending(PendingAction::Owner { callbacks, hover })?;
         HOVER_AVAILABLE.store(hover.is_some(), Ordering::Release);
+        WILL_DISPATCH_CLICKS.store(true, Ordering::Release);
         log::info!(
             "Shared GUI: QoL staged the shared GUI host v2 (ClickFunc entry, SomethingInputTask, \
              hover entry)"
@@ -615,6 +620,11 @@ pub(crate) unsafe fn prepare(
 /// True when QoL's part menus have a working hover interceptor.
 pub(crate) fn hover_available() -> bool {
     HOVER_AVAILABLE.load(Ordering::Acquire)
+}
+
+/// True when QoL's own shared GUI host will dispatch the click callback registered for [`QOL`].
+pub(crate) fn will_dispatch_clicks() -> bool {
+    WILL_DISPATCH_CLICKS.load(Ordering::Acquire)
 }
 
 /// True when QoL did not install its own shared GUI host.

@@ -19,6 +19,7 @@ mod elevation_rules;
 #[cfg(not(feature = "1_151"))]
 mod enemy_laser_warning;
 mod flare_crash;
+mod fleet_waypoints;
 mod frame_time;
 #[cfg(not(feature = "1_151"))]
 mod gui_hooks;
@@ -241,7 +242,13 @@ unsafe extern "C" fn init() -> bool {
         } else {
             Some(part_menus::hover as gui_hooks::HoverFn)
         };
-        prepare_patch!(gui_hooks::prepare(&mut patch_session, hover));
+        let click: Option<unsafe extern "C" fn(usize, usize, usize, usize) -> bool> =
+            if toggles.enable_fleet_waypoints {
+                Some(fleet_waypoints::on_click)
+            } else {
+                None
+            };
+        prepare_patch!(gui_hooks::prepare(&mut patch_session, hover, click));
     }
 
     if shops.enable_shop_parts || !part_menus.is_empty() {
@@ -264,6 +271,13 @@ unsafe extern "C" fn init() -> bool {
     #[cfg(not(feature = "1_151"))]
     if !part_menus.is_empty() {
         prepare_patch!(part_menus::prepare(&mut patch_session, part_menus));
+    }
+
+    if toggles.enable_fleet_waypoints {
+        // SAFETY: the hook sites and prologue bytes are verified by `prepare`.
+        prepare_patch!(unsafe { fleet_waypoints::prepare(&mut patch_session) });
+    } else {
+        log::info!("Fleet waypoints disabled");
     }
 
     prepare_patch!(sell_multiplier::patch_sell_multiplier(
@@ -301,6 +315,13 @@ unsafe extern "C" fn init() -> bool {
     if let Err(error) = gui_hooks::activate() {
         log::error!("Unable to activate part menu hooks: {error}");
         return false;
+    }
+
+    if toggles.enable_fleet_waypoints {
+        if let Err(error) = fleet_waypoints::activate() {
+            log::error!("Unable to activate fleet waypoint hooks: {error}");
+            return false;
+        }
     }
 
     true

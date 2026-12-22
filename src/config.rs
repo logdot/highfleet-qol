@@ -97,6 +97,13 @@ pub struct TogglesConfig {
     /// Set it to `false` to remove the arcs; every other combat marker stays.
     /// Enabled by default.
     pub show_kaz_overlay: bool,
+    /// Queues multi-point waypoints for the selected player ship escadra on the strategic map
+    /// with `Ctrl+RMB`, mirroring aircraft-group loops and paths.
+    /// Works on Steam 1.163 and Steam 1.151.
+    ///
+    /// Disabled by default.
+    /// Remove the standalone `hf_fleet_waypoints` DLL before enabling this.
+    pub enable_fleet_waypoints: bool,
     /// Stops armor-piercing projectiles from being forced to a shorter lifetime.
     ///
     /// Disabled by default.
@@ -133,6 +140,7 @@ impl Default for TogglesConfig {
             enemy_laser_warning: true,
             enemy_sound_warning: true,
             show_kaz_overlay: true,
+            enable_fleet_waypoints: false,
             enable_unblocked_ttl: false,
             enable_arcade_zoom: true,
             max_zoom_level: 5,
@@ -524,9 +532,18 @@ mod tests {
         assert!(toggles.enable_antitilt_fps_fix);
         assert!(toggles.enable_flare_crash_fix);
         assert!(toggles.enable_arcade_zoom);
+        assert!(!toggles.enable_fleet_waypoints);
         assert_eq!(toggles.max_zoom_level, 5);
         assert_eq!(toggles.min_zoom_level, 3);
         assert_eq!(toggles.zoom_levels, [14.0, 7.0, 1.0, 0.7, 0.5, 0.3]);
+    }
+
+    #[test]
+    fn the_fleet_waypoints_toggle_is_read_from_toggles_json() {
+        let toggles: TogglesConfig =
+            serde_json::from_str(r#"{ "enable_fleet_waypoints": true }"#).unwrap();
+
+        assert!(toggles.enable_fleet_waypoints);
     }
 
     #[test]

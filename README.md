@@ -48,6 +48,7 @@ This is what `toggles.json` looks like by default:
   "enemy_laser_warning": true,
   "enemy_sound_warning": true,
   "show_kaz_overlay": true,
+  "enable_fleet_waypoints": false,
   "enable_unblocked_ttl": false,
   "enable_arcade_zoom": true,
   "max_zoom_level": 5,
@@ -97,6 +98,10 @@ The list of toggles is:
     Each arc covers the directions a loaded weapon protects; on 1.163 it also grows thicker with the rounds left for them, so a Palash (KAZ) band shrinks as it spends charges.
     Only that overlay is removed; every other combat marker, including the pre-fire warnings, stays.
     Defaults to `true`, which is the game's own behaviour.
+14. Fleet Waypoints (Steam 1.163 and 1.151): Set `"enable_fleet_waypoints": true` in `toggles.json` to queue multi-point waypoints for the selected player ship escadra on the strategic map, matching the aircraft groups.
+    Plain `RMB` places the first waypoint and clears any older queue; `Ctrl+RMB` appends a subsequent waypoint, or closes the tail into a repeating loop when clicked near an older queued point.
+    The queued path and loop segment are drawn on the map, and the game pauses only at the final waypoint, not at intermediate waypoints.
+    Disabled by default; remove the standalone `hf_fleet_waypoints` DLL before enabling it.
 
 ## Refuel rate and speed curve (1.163 only)
 
