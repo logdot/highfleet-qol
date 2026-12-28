@@ -57,6 +57,7 @@ This is what the file looks like by default:
 }
 ```
 
+On the 1.151 build, `enable_intro` defaults to `true` so the native logos still play.
 The list of toggles is:
 1. Anti Wobble: Custom GUI elements in the battle screen will no longer shake.
 2. Unblocked Guns: Hull and other components no longer block weapons. Only does anything in 1.151 since this is the default behaviour in 1.163.
@@ -71,8 +72,9 @@ The list of toggles is:
    For the full 1.151 KAZ, also edit `MDL_KAZ` in `OL.seria`.
    Set `m_mdl_sectors_type=3`, `m_mdl_sectors_threshold=0.5` and `m_mdl_sectors_shift=1`.
    The default `"vanilla"` and `"modern"` leave the 1.163 rules unchanged.
-7. Intro: On Steam 1.163, set `"enable_intro": true` in `qol.json` to restore the native startup logos.
-   After the first second, a fresh key press or mouse click skips them.
+7. Intro: Controls the native startup logos in `qol.json`.
+   On Steam 1.163, set `"enable_intro": true` to restore them; a fresh key press or mouse click skips them.
+   On Steam 1.151 the logos play by default; set `"enable_intro": false` to skip them.
    Remove the standalone hf_intro DLL before enabling this option.
 8. Pre-Fire Warnings (Steam 1.163 only): Set `"enemy_laser_warning": false` to hide gun pre-fire warning lines for both sides, including friendly and allied ships.
    Set `"enemy_sound_warning": false` to mute the enemy pre-fire sound warning.

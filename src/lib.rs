@@ -21,7 +21,6 @@ mod enemy_laser_warning;
 mod flare_crash;
 mod frame_time;
 mod guns;
-#[cfg(not(feature = "1_151"))]
 mod intro;
 mod kaz_overlay;
 #[cfg(not(feature = "1_151"))]
@@ -267,6 +266,10 @@ unsafe extern "C" fn init() -> bool {
             &mut patch_session,
             config.elevation_rules
         ));
+    }
+    #[cfg(feature = "1_151")]
+    if !config.enable_intro {
+        prepare_patch!(intro::prepare_disable(&mut patch_session));
     }
 
     if let Err(error) = patch_session.install_permanently() {

@@ -66,9 +66,12 @@ pub struct Config {
     /// Enabled by default, which is the game's own effect.
     #[serde(default = "default_enabled")]
     pub enable_g_force_blackout: bool,
-    /// Restore the native intro, skippable with a fresh key press or click.
-    /// Steam 1.163 only; disabled by default.
-    #[serde(default)]
+    /// Controls the native startup logos.
+    ///
+    /// On Steam 1.163, `true` restores the logos and a fresh key press or mouse click skips them.
+    /// Disabled by default on 1.163 because the stock game does not show them.
+    /// On Steam 1.151, the logos play by default; `false` skips them.
+    #[serde(default = "default_intro")]
     pub enable_intro: bool,
     /// Show gun pre-fire warning lines for both sides.
     /// Enabled by default; Steam 1.163 only.
@@ -155,6 +158,10 @@ pub struct Config {
 
 fn default_enabled() -> bool {
     true
+}
+
+fn default_intro() -> bool {
+    cfg!(feature = "1_151")
 }
 
 fn default_sell_multiplier() -> f32 {
@@ -266,7 +273,7 @@ impl Default for Config {
             enable_antitilt_fps_fix: true,
             enable_blackout_fps_fix: true,
             enable_g_force_blackout: true,
-            enable_intro: false,
+            enable_intro: default_intro(),
             enemy_laser_warning: true,
             enemy_sound_warning: true,
             show_kaz_overlay: true,
@@ -333,6 +340,13 @@ mod tests {
         "planes": {},
         "enable_shop_parts": false
     }"#;
+
+    #[test]
+    fn intro_default_matches_the_stock_game() {
+        let config: Config = serde_json::from_str(OLD_CONFIG).unwrap();
+
+        assert_eq!(config.enable_intro, cfg!(feature = "1_151"));
+    }
 
     #[test]
     fn config_without_refuel_and_speed_sections_still_loads() {
